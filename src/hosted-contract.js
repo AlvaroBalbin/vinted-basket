@@ -8,6 +8,7 @@ export const hostedContract = {
     optional: { depth: "deep", resume: "Use your private resume code to apply past fit feedback to a new brief." },
     fields: { wants: "Counts keyed by shirts, jumpers, gilets, jackets, trousers, shoes (up to three types)",
       brands: "Comma-separated brand names", sizes: "Comma-separated label sizes",
+      strictFit: "Defaults to true. Use false when the shopper accepts unverified fit. Unknown sizes and measurements may then be omitted.",
       collar: "Shirt collar in cm. Vinted UK maps 16.5 inches to its 41 cm category. Keep seller-stated 42 cm out.",
       budget: "Total GBP including fees and estimated delivery",
       fitByKind: { trousers: { waistIn: 34, inseamIn: 30 }, jackets: { pitToPitCm: [56, 58] } },

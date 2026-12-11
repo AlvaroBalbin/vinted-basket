@@ -63,6 +63,7 @@ test("finalist verification recalculates complete fresh totals and preserves unk
   assert.equal(found.recheckedCost.total, 15.7);
   assert.equal(found.checks[0].priceChanged, true);
   assert.equal(found.checks[0].photos.status, "unreviewed");
+  assert.equal(found.checks[0].condition, null);
   assert.deepEqual(found.checks[0].questions, ["What cut is printed on the shirt label?"]);
   const unavailable = await verifyBasket({ profile, basket: [shirt] }, [shirt.id], {
     client: {}, read: async () => ({ ...shirt, available: false }),

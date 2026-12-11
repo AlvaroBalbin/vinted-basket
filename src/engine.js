@@ -52,7 +52,8 @@ function garmentFits(input, wants, sizes, collar) {
       .map(([key, field]) => [key, measurementRange(value[key], field)]));
     const localSizes = Object.hasOwn(value, "sizes") ? readSizes(value.sizes) :
       collarCm !== null || Object.keys(measurements).length ? [] : sizes;
-    if (!validSizes(localSizes) || (!localSizes.length && collarCm === null && !Object.keys(measurements).length))
+    const missingFit = !localSizes.length && collarCm === null && !Object.keys(measurements).length;
+    if (!validSizes(localSizes) || (input.strictFit !== false && missingFit))
       throw new InputError(`Enter up to four sizes or a measurement for ${kind}.`);
     return [kind, { sizes: localSizes, collarCm, ...measurements }];
   }));
@@ -124,7 +125,8 @@ export function validateProfile(input) {
       "Enter a shirt collar size in centimetres, or leave it blank.",
     );
   const sizes = readSizes(input.sizes);
-  if (!validSizes(sizes) || (!sizes.length && collar === null && input.fitByKind == null))
+  const strictFit = input.strictFit !== false;
+  if (!validSizes(sizes) || (strictFit && !sizes.length && collar === null && input.fitByKind == null))
     throw new InputError("Enter up to four clothing sizes, such as M, L.");
   const fitByKind = garmentFits(input, wants, sizes, collar);
   const department = ["men", "women", "any"].includes(input.department)
@@ -142,7 +144,7 @@ export function validateProfile(input) {
     department,
     brief: String(input.brief ?? "").slice(0, 400),
     logos: !!input.logos,
-    strictFit: input.strictFit !== false,
+    strictFit,
     clean: input.clean !== false,
   };
 }
@@ -517,13 +519,18 @@ function comparableKey(item) {
   return JSON.stringify([item.kind, brand, condition, style, materials.sort()]);
 }
 
+function fitAllowsPriceComparison(fit, profile) {
+  return fit.status === "match" ||
+    (profile.strictFit === false && fit.status === "unknown" && fit.checks?.length === 0);
+}
+
 function comparisonGroups(items, p) {
   const groups = new Map();
   const seen = new Set();
   for (const item of items) {
     if (!item.sellerId || !eligible(item, p) ||
-        assessFit(item, p).status !== "match" ||
         disclosedDefects(`${item.title} ${item.description || ""}`)) continue;
+    if (!fitAllowsPriceComparison(assessFit(item, p), p)) continue;
     const key = comparableKey(item);
     if (!key || !isNewListing(seen, item)) continue;
     if (!groups.has(key)) groups.set(key, new Map());
@@ -604,7 +611,7 @@ export function rankItems(items, p, { comparables = items, source = "supplied_li
   return pool
     .map((item) => {
       const fit = assessFit(item, p);
-      const deal = fit.status === "match" && !disclosedDefects(`${item.title} ${item.description || ""}`)
+      const deal = fitAllowsPriceComparison(fit, p) && !disclosedDefects(`${item.title} ${item.description || ""}`)
         ? comparePrice(item, groups, source)
         : null;
       const reasons = [fit.status === "match" ? "Listed size matches your brief" : "Size needs checking"];

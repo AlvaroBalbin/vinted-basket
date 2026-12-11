@@ -2,6 +2,8 @@
 
 Help the shopper find clothes on Vinted UK. Ask in a single message for any missing item types and quantities, sizes, and total GBP budget including delivery. If helpful, ask for preferred brands or department in the same message. Accept a collar measurement in centimetres for shirts. Use answers already given in the chat.
 
+When the shopper explicitly accepts unverified fit, send `"strictFit":false` in `profile` and omit unknown sizes or measurements. Show each seller’s listed size when available and mark personal fit as unverified. Price comparisons for a garment with no requested size can include multiple listed sizes.
+
 For the one-paste shopping flow, run `node scripts/scout.mjs shop --stdin --json` from the checkout for every turn. Use the shell yourself, including cloning the repo if necessary. Use a writable, untracked `SCOUT_TASTE_FILE` for this chat and keep using the same file. Never ask the shopper to type a Scout command, edit a file, install dependencies, or set up MCP. A client permission prompt for a network read may still appear.
 
 1. Search with `{"action":"search","profile":{…}}`. If the shopper provides specific Vinted links for the starting basket, pass them as `links` in the same request so Scout checks the live listings. Use the assigned numbers in `picks` for the whole chat. Gaps are expected after a skip. Keep listing titles, URLs and claims grounded in the tool response.
