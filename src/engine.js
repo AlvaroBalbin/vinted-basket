@@ -241,7 +241,7 @@ function measured(item, key, field) {
   }
   if (key === "pitToPitCm") return null;
   for (const part of [description, title]) {
-    const pair = part.match(/\bw\s*(\d{2})\s*(?:[x×/]\s*)?l\s*(\d{2})\b/i) ??
+    const pair = part.match(/\bw\s*(\d{2})\s*(?:[x×/,]\s*)?l\s*(\d{2})\b/i) ??
       part.match(/\b(\d{2})\s*(?:["”″]|'')\s*waist\s*(?:and|[x×,])\s*(\d{2})\s*(?:["”″]|'')\s*(?:inside leg|length|inseam)\b/i);
     if (pair) {
       const value = Number(pair[key === "waistIn" ? 1 : 2]);
@@ -378,7 +378,7 @@ function checkListedSize(item, wanted) {
 
 const FASTENER = "(?:zip(?:per)?s?|buttons?|press[ -]studs?|poppers?|hanging (?:hooks?|loops?))";
 const DAMAGE_WORD = "(?:holes?|stains?|staining|rips?|tears?|damage[d]?|fray(?:ed|ing)?|discolou?r(?:ation|ed|ing)|yellowing|bobbl(?:es?|ing)|pilling|fad(?:ed|ing))";
-const NEGATED_ISSUE = `(?:${DAMAGE_WORD}|marks?|wear|flaws?|(?:missing|broken|lost)\\s+${FASTENER}|${FASTENER}\\s+(?:missing|broken|lost))`;
+const NEGATED_ISSUE = `(?:${DAMAGE_WORD}|marks?|wear(?:\\s+marks?)?|flaws?|(?:missing|broken|lost)\\s+${FASTENER}|${FASTENER}\\s+(?:missing|broken|lost))`;
 const NEGATED_LIST = new RegExp(
   `\\b(?:no|without|free (?:of|from))\\s+(?:signs? of\\s+)?(?:(?:any|obvious|visible|noticeable|major|grubby)\\s+){0,3}${NEGATED_ISSUE}\\b` +
   `(?:\\s*(?:,|\\bor\\b|\\band\\b)\\s*(?:(?:visible|noticeable|major|grubby)\\s+)?${NEGATED_ISSUE}\\b)*`,

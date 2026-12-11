@@ -133,12 +133,14 @@ test("disclosed marks, wear and missing fasteners are detected with scoped negat
     "Second-last button missing, easily fixable.",
     "Some internal bobbling and the collar is a little faded.",
     "No holes, but the zipper pull came off.",
+    "No wear marks on cuffs. There are marks on the front.",
     "A few pulled/loose threads in places.",
   ]) assert.equal(disclosedDefects(text), true, text);
   for (const text of [
     "No signs of any damage or wear.",
     "No obvious major stains, holes or damage visible in the supplied photographs.",
     "Free of grubby marks, yellowing or staining.",
+    "No wear marks on cuffs non smoking home. Great condition.",
     "No missing buttons. Marks & Spencer shirt in a faded denim wash.",
     "Fully working zip, lost weight and it is too large for me.",
     "Light general wear consistent with a pre-owned item.",

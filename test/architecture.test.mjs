@@ -80,6 +80,7 @@ test("seller trouser dimensions, UK shoe sizing and measured jacket near matches
     fitByKind: { trousers: { waistIn: 34, inseamIn: 30 } } });
   const pair = { kind: "trousers", title: "Chinos W34 L30", size: "W34" };
   assert.equal(assessFit(pair, trousers).status, "match");
+  assert.equal(assessFit({ ...pair, title: "Chinos W34, L30" }, trousers).status, "match");
   assert.equal(assessFit({ ...pair, description: 'Inside Leg Length - 32"' }, trousers).status, "excluded");
   assert.equal(assessFit({ ...pair, title: "Chinos", description: "34’’ waist and 30’’ length" }, trousers).status, "match");
   const shoes = validateProfile({ wants: { shoes: 1 }, sizes: "UK 9", budget: 80 });
