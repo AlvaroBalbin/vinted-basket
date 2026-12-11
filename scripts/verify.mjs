@@ -36,7 +36,7 @@ export async function verifyBasket(last, ids, { client = new PublicVintedTranspo
         questions.push("What cut is printed on the shirt label?");
       if (!questions.length && profile.logos && !logo)
         questions.push("Could you share a close-up of the logo on the outside of the garment?");
-      checks.push({ id, status: "available", askingPrice: item.price, fee: item.fee,
+      checks.push({ id, status: "available", askingPrice: item.price, fee: item.fee, condition: item.listedCondition ?? null,
         ...listingPriceNotes(item, profile),
         priceChanged: item.price !== prior.price, fit, cut, defect, logo, observedAt: item.observedAt,
         photos: { urls: item.photoUrls ?? (item.photoUrl ? [item.photoUrl] : []), source: item.photoSource ?? "listing_metadata", status: "unreviewed" },

@@ -35,6 +35,24 @@ const shirt = {
   fee: 1,
 };
 
+test("only explicit permissive fit accepts a brief with no sizes or measurements", () => {
+  const brief = { wants: { shirts: 1, trousers: 1 }, budget: 250, department: "any" };
+  assert.throws(() => validateProfile(brief), /clothing sizes/);
+  const profile = validateProfile({ ...brief, strictFit: false });
+  for (const kind of Object.keys(brief.wants)) {
+    assert.deepEqual(profile.fitByKind[kind], { sizes: [], collarCm: null });
+    assert.equal(assessFit({ kind }, profile).status, "unknown");
+  }
+
+  const partial = { ...brief, fitByKind: { shirts: { collarCm: 41 } } };
+  assert.throws(() => validateProfile(partial), /measurement for trousers/);
+  const mixed = validateProfile({ ...partial, strictFit: false });
+  assert.equal(mixed.fitByKind.shirts.collarCm, 41);
+  assert.equal(assessFit({ kind: "shirts" }, mixed).status, "unknown");
+  assert.deepEqual(mixed.fitByKind.trousers.sizes, []);
+  assert.throws(() => validateProfile({ ...brief, strictFit: false, sizes: "XS,S,M,L,XL" }), /four clothing sizes/);
+});
+
 test("Vinted collar labels match their catalogue size and explicit conflicting measurements take precedence", () => {
   assert.equal(assessFit(shirt, profile).status, "match");
   assert.equal(
@@ -115,12 +133,14 @@ test("disclosed marks, wear and missing fasteners are detected with scoped negat
     "Second-last button missing, easily fixable.",
     "Some internal bobbling and the collar is a little faded.",
     "No holes, but the zipper pull came off.",
+    "No wear marks on cuffs. There are marks on the front.",
     "A few pulled/loose threads in places.",
   ]) assert.equal(disclosedDefects(text), true, text);
   for (const text of [
     "No signs of any damage or wear.",
     "No obvious major stains, holes or damage visible in the supplied photographs.",
     "Free of grubby marks, yellowing or staining.",
+    "No wear marks on cuffs non smoking home. Great condition.",
     "No missing buttons. Marks & Spencer shirt in a faded denim wash.",
     "Fully working zip, lost weight and it is too large for me.",
     "Light general wear consistent with a pre-owned item.",
@@ -196,6 +216,13 @@ test("the benchmark uses other comparable sellers and includes fees", () => {
   });
   const thin = makeResult([listing], shopper, { mode: "live" }, [listing, ...others.slice(0, 3)]);
   assert.equal(thin.basket.items[0].deal, null);
+  const open = validateProfile({ wants: { shirts: 1 }, budget: 50, strictFit: false });
+  const openPick = makeResult([listing], open, {}, [listing, ...others]).basket.items[0];
+  assert.equal(openPick.fit.status, "unknown");
+  assert.equal(openPick.deal.comparableSellers, 5);
+  const permissive = { ...shopper, strictFit: false };
+  const unmeasured = { ...peer("no-collar", 80), size: "" };
+  assert.equal(makeResult([listing], permissive, {}, [listing, ...others, unmeasured]).basket.items[0].deal.comparableSellers, 4);
 });
 
 test("an affordable bundle can use candidates outside the displayed shortlist", () => {
@@ -284,7 +311,7 @@ test("a marketplace denial stops the transport", async () => {
   assert.equal(calls, 1);
 });
 
-test("listing detail reads the size value and separates the displayed fee", async () => {
+test("listing detail reads the seller’s size and condition and separates the displayed fee", async () => {
   const product = {
     "@type": "Product",
     name: "Blue shirt",
@@ -298,6 +325,7 @@ test("listing detail reads the size value and separates the displayed fee", asyn
   const html = `<script type="application/ld+json">${JSON.stringify(product)}</script>
     <div data-testid="item-attributes-size"><div><span>Size</span></div>
     <div itemProp="size"><span>16 in | 40 cm<button>Info</button></span></div></div>
+    <div itemprop="status"><span>Very good<button aria-label="Condition information">Info</button></span></div>
     <button aria-label="£11.20 includes Vinted fee">Price</button>`;
   const item = await readListing(
     { fetchHtml: async () => ({ body: html }) },
@@ -305,6 +333,8 @@ test("listing detail reads the size value and separates the displayed fee", asyn
     "shirts",
   );
   assert.equal(item.size, "16 in | 40 cm");
+  assert.equal(item.listedCondition, "Very good");
+  assert.equal(item.condition, "Very good");
   assert.equal(item.fee, 1.2);
   assert.equal(item.available, true);
 });

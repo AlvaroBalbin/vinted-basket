@@ -15,7 +15,7 @@ const reply = (outgoing, status, error) => {
 };
 const quickstart = `Secondhand Scout for Vinted UK
 
-Ask the shopper for any missing items, quantities, sizes and total budget including delivery. Ask together in one message. Then call Scout yourself using your HTTP or terminal tool. No installation or account is required.
+Ask the shopper for any missing items, quantities, sizes and total budget including delivery. Ask together in one message. If they explicitly accept unverified fit, send strictFit:false in profile and omit unknown sizes or measurements. Show their fit as unverified. Then call Scout yourself using your HTTP or terminal tool. No installation or account is required.
 
 POST /v1/search on the same HTTPS origin as this guide. Send Content-Type: application/json and allow up to 120 seconds.
 GET /v1/schema on this origin for the JSON contract and all action examples. Use the examples directly. For exclusions use styleByKind.<garment>.avoid. Send a 41 cm collar as collar:41 without adding a letter or inch size. Vinted UK labels 16.5 in as its 41 cm category. Show the seller's actual wording and any uncertainty about measured fit.

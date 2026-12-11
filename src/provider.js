@@ -213,18 +213,20 @@ function publicDetail(html) {
   const size = html
     .match(/itemprop="size"[^>]*>\s*<span[^>]*>\s*([^<]{1,70})</i)?.[1]
     ?.trim();
+  const grade = html.match(/\bitemprop=["']status["'][^>]*>\s*<span\b[^>]*>\s*([^<]{1,70})</i)?.[1]?.trim();
   return {
     ld,
     price,
     fee: Number.isFinite(fee) && fee >= 0 ? fee : null,
     size,
+    listedCondition: conditionTier(grade) ? grade : null,
   };
 }
 
 export async function readListing(client, reference, kind) {
   const { id, url } = parseListingUrl(reference);
   const { body } = await client.fetchHtml(url);
-  const { ld, price, fee, size } = publicDetail(body);
+  const { ld, price, fee, size, listedCondition } = publicDetail(body);
   const gallery = listingGallery(body, ld.image);
   const sellerId = body.match(/href="\/member\/(\d+)/)?.[1];
   return {
@@ -242,7 +244,8 @@ export async function readListing(client, reference, kind) {
     photoSource: gallery.source,
     sellerId: sellerId || null,
     sellerName: "",
-    condition: ld.offers?.itemCondition?.split("/").pop() || "Not specified",
+    listedCondition,
+    condition: listedCondition ?? (ld.offers?.itemCondition?.split("/").pop() || "Not specified"),
     available: ld.offers?.availability?.split("/").pop() === "InStock",
     fee,
     observedAt: new Date().toISOString(),
@@ -392,7 +395,7 @@ export async function discover(
         ...item, ...detail,
         size: detail.size || item.size,
         sellerId: detail.sellerId || item.sellerId,
-        condition: conditionTier(item.condition) ? item.condition : detail.condition,
+        condition: detail.listedCondition ?? (conditionTier(item.condition) ? item.condition : detail.condition),
       };
     } catch (e) {
       if (client.blocked) throw e;

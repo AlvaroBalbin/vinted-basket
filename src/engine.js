@@ -52,7 +52,8 @@ function garmentFits(input, wants, sizes, collar) {
       .map(([key, field]) => [key, measurementRange(value[key], field)]));
     const localSizes = Object.hasOwn(value, "sizes") ? readSizes(value.sizes) :
       collarCm !== null || Object.keys(measurements).length ? [] : sizes;
-    if (!validSizes(localSizes) || (!localSizes.length && collarCm === null && !Object.keys(measurements).length))
+    const missingFit = !localSizes.length && collarCm === null && !Object.keys(measurements).length;
+    if (!validSizes(localSizes) || (input.strictFit !== false && missingFit))
       throw new InputError(`Enter up to four sizes or a measurement for ${kind}.`);
     return [kind, { sizes: localSizes, collarCm, ...measurements }];
   }));
@@ -124,7 +125,8 @@ export function validateProfile(input) {
       "Enter a shirt collar size in centimetres, or leave it blank.",
     );
   const sizes = readSizes(input.sizes);
-  if (!validSizes(sizes) || (!sizes.length && collar === null && input.fitByKind == null))
+  const strictFit = input.strictFit !== false;
+  if (!validSizes(sizes) || (strictFit && !sizes.length && collar === null && input.fitByKind == null))
     throw new InputError("Enter up to four clothing sizes, such as M, L.");
   const fitByKind = garmentFits(input, wants, sizes, collar);
   const department = ["men", "women", "any"].includes(input.department)
@@ -142,7 +144,7 @@ export function validateProfile(input) {
     department,
     brief: String(input.brief ?? "").slice(0, 400),
     logos: !!input.logos,
-    strictFit: input.strictFit !== false,
+    strictFit,
     clean: input.clean !== false,
   };
 }
@@ -239,7 +241,7 @@ function measured(item, key, field) {
   }
   if (key === "pitToPitCm") return null;
   for (const part of [description, title]) {
-    const pair = part.match(/\bw\s*(\d{2})\s*(?:[x×/]\s*)?l\s*(\d{2})\b/i) ??
+    const pair = part.match(/\bw\s*(\d{2})\s*(?:[x×/,]\s*)?l\s*(\d{2})\b/i) ??
       part.match(/\b(\d{2})\s*(?:["”″]|'')\s*waist\s*(?:and|[x×,])\s*(\d{2})\s*(?:["”″]|'')\s*(?:inside leg|length|inseam)\b/i);
     if (pair) {
       const value = Number(pair[key === "waistIn" ? 1 : 2]);
@@ -376,7 +378,7 @@ function checkListedSize(item, wanted) {
 
 const FASTENER = "(?:zip(?:per)?s?|buttons?|press[ -]studs?|poppers?|hanging (?:hooks?|loops?))";
 const DAMAGE_WORD = "(?:holes?|stains?|staining|rips?|tears?|damage[d]?|fray(?:ed|ing)?|discolou?r(?:ation|ed|ing)|yellowing|bobbl(?:es?|ing)|pilling|fad(?:ed|ing))";
-const NEGATED_ISSUE = `(?:${DAMAGE_WORD}|marks?|wear|flaws?|(?:missing|broken|lost)\\s+${FASTENER}|${FASTENER}\\s+(?:missing|broken|lost))`;
+const NEGATED_ISSUE = `(?:${DAMAGE_WORD}|marks?|wear(?:\\s+marks?)?|flaws?|(?:missing|broken|lost)\\s+${FASTENER}|${FASTENER}\\s+(?:missing|broken|lost))`;
 const NEGATED_LIST = new RegExp(
   `\\b(?:no|without|free (?:of|from))\\s+(?:signs? of\\s+)?(?:(?:any|obvious|visible|noticeable|major|grubby)\\s+){0,3}${NEGATED_ISSUE}\\b` +
   `(?:\\s*(?:,|\\bor\\b|\\band\\b)\\s*(?:(?:visible|noticeable|major|grubby)\\s+)?${NEGATED_ISSUE}\\b)*`,
@@ -517,13 +519,18 @@ function comparableKey(item) {
   return JSON.stringify([item.kind, brand, condition, style, materials.sort()]);
 }
 
+function fitAllowsPriceComparison(fit, profile) {
+  return fit.status === "match" ||
+    (profile.strictFit === false && fit.status === "unknown" && fit.checks?.length === 0);
+}
+
 function comparisonGroups(items, p) {
   const groups = new Map();
   const seen = new Set();
   for (const item of items) {
     if (!item.sellerId || !eligible(item, p) ||
-        assessFit(item, p).status !== "match" ||
         disclosedDefects(`${item.title} ${item.description || ""}`)) continue;
+    if (!fitAllowsPriceComparison(assessFit(item, p), p)) continue;
     const key = comparableKey(item);
     if (!key || !isNewListing(seen, item)) continue;
     if (!groups.has(key)) groups.set(key, new Map());
@@ -604,7 +611,7 @@ export function rankItems(items, p, { comparables = items, source = "supplied_li
   return pool
     .map((item) => {
       const fit = assessFit(item, p);
-      const deal = fit.status === "match" && !disclosedDefects(`${item.title} ${item.description || ""}`)
+      const deal = fitAllowsPriceComparison(fit, p) && !disclosedDefects(`${item.title} ${item.description || ""}`)
         ? comparePrice(item, groups, source)
         : null;
       const reasons = [fit.status === "match" ? "Listed size matches your brief" : "Size needs checking"];
