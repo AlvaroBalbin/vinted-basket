@@ -40,7 +40,8 @@ Environment alerts (optional):
 }
 
 function formatPoll(result) {
-  const header = `[${result.watch}] scanned ${result.scanned} (${result.eligibleStubs} eligible) | seen ${result.seenTotal} | median £${result.marketMedian ?? "?"}`;
+  const soldNote = result.soldCount ? ` | sold median £${result.soldMedian ?? "?"} (${result.soldCount} sold)` : "";
+  const header = `[${result.watch}] scanned ${result.scanned} (${result.eligibleStubs} eligible) | seen ${result.seenTotal} | ask median £${result.marketMedian ?? "?"}${soldNote}`;
   console.log(header);
   if (result.baseline) {
     console.log(`Baseline recorded. Top ${result.baselineTop.length} verified deals right now:`);
@@ -87,7 +88,8 @@ try {
     else if (!watches.length) console.log("No watches configured. Add one with: node scripts/watch.mjs add <name> <profile.json>");
     else {
       for (const w of watches) {
-        console.log(`${w.name} · seen ${w.seenCount} · median £${w.marketMedian ?? "?"} · last polled ${w.lastPolledAt ?? "never"}`);
+        const soldPart = w.soldCount ? ` · sold median £${w.soldMedian ?? "?"} (${w.soldCount})` : "";
+        console.log(`${w.name} · seen ${w.seenCount} · ask median £${w.marketMedian ?? "?"}${soldPart} · last polled ${w.lastPolledAt ?? "never"}`);
       }
     }
   } else if (command === "remove") {

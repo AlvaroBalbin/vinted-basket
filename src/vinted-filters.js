@@ -1,5 +1,5 @@
 import { COUNTRIES, DOMAIN } from "../vendor/vinted-client/types.js";
-import { getColors, searchBrands } from "../vendor/vinted-client/endpoints.js";
+import { getColors, getSizeGroups, searchBrands } from "../vendor/vinted-client/endpoints.js";
 
 // Multi-marketplace metadata: domain, currency, approximate GBP FX rate, and
 // seller country codes that ship domestically within each Vinted region.
@@ -117,6 +117,7 @@ export function convertToGbp(amount, currency = "GBP") {
 const TTL_MS = 60 * 60 * 1000;
 const brandCache = new Map();
 const colorCache = new Map();
+const sizeGroupCache = new Map();
 
 const norm = (s) =>
   String(s ?? "")
@@ -152,7 +153,7 @@ export async function resolveColorIds(client, colorNames = [], country = "uk") {
   if (!palette) {
     try {
       palette = await getColors(client, country);
-      colorCache.set(country, { time: Date.now(), value: palette });
+      if (palette.length) colorCache.set(country, { time: Date.now(), value: palette });
     } catch {
       return [];
     }
@@ -189,4 +190,111 @@ export function conditionFiltersFor(minCondition = "good") {
   const order = ["satisfactory", "good", "very_good", "new_without_tags", "new_with_tags"];
   const idx = order.indexOf(minCondition);
   return idx >= 0 ? order.slice(idx) : ["good", "very_good", "new_without_tags", "new_with_tags"];
+}
+
+export async function resolveSizeIds(client, kind, fit = {}, department = "men", country = "uk") {
+  if (!fit || typeof client?.apiGet !== "function") return [];
+  const hasFilter =
+    (fit.sizes && fit.sizes.length > 0) ||
+    fit.collarCm != null ||
+    fit.waistIn != null ||
+    fit.lengthCm != null;
+  if (!hasFilter) return [];
+
+  const cached = sizeGroupCache.get(country);
+  let groups = cached && Date.now() - cached.time < TTL_MS ? cached.value : null;
+  if (!groups) {
+    try {
+      groups = await getSizeGroups(client, country);
+      if (groups.length) sizeGroupCache.set(country, { time: Date.now(), value: groups });
+    } catch {
+      return [];
+    }
+  }
+  const byDesc = (pattern) => groups.filter((g) => pattern.test(String(g.description || "")));
+  const ids = new Set();
+
+  if (kind === "shirts" && fit.collarCm != null) {
+    const cm = Number(fit.collarCm);
+    for (const g of byDesc(/men'?s shirts|collar \(cm\)/i)) {
+      for (const s of g.sizes ?? []) {
+        if (new RegExp(`\\b${cm}\\s*cm\\b`, "i").test(s.title)) ids.add(s.id);
+      }
+    }
+    return [...ids];
+  }
+
+  if ((kind === "trousers" || kind === "shorts") && fit.waistIn) {
+    const [minW, maxW] = fit.waistIn;
+    const targetGroups =
+      department === "women" ? byDesc(/^waist$/i) : byDesc(/men'?s trousers|^waist$/i);
+    for (const g of targetGroups) {
+      for (const s of g.sizes ?? []) {
+        const m = s.title.match(/^W(\d{2})$/i);
+        if (m && Number(m[1]) >= minW && Number(m[1]) <= maxW) ids.add(s.id);
+      }
+    }
+    return [...ids];
+  }
+
+  if (kind === "belts") {
+    const [minCm, maxCm] = fit.lengthCm ?? [null, null];
+    const beltGroups =
+      department === "women"
+        ? byDesc(/women'?s belts/i)
+        : department === "men"
+          ? byDesc(/men'?s belts|women'?s belts/i)
+          : byDesc(/belts/i).filter((g) => !/kids|maternity/i.test(g.description));
+    for (const g of beltGroups) {
+      for (const s of g.sizes ?? []) {
+        if (/adjustable|one size/i.test(s.title)) {
+          ids.add(s.id);
+          continue;
+        }
+        if (minCm != null) {
+          const cmM = s.title.match(/(\d{2,3})\s*cm/i);
+          const inM = s.title.match(/^(\d{2})\s*inch/i);
+          const cm = cmM ? Number(cmM[1]) : inM ? Number(inM[1]) * 2.5 : null;
+          if (cm !== null && cm >= minCm - 1 && cm <= maxCm + 1) ids.add(s.id);
+        } else if (fit.sizes?.length) {
+          const titleUp = s.title.toUpperCase();
+          if (fit.sizes.some((wanted) => titleUp.includes(wanted))) ids.add(s.id);
+        }
+      }
+    }
+    return [...ids];
+  }
+
+  if (kind === "shoes" && fit.sizes?.length) {
+    const shoeGroups =
+      department === "women"
+        ? byDesc(/^footwear$|^uk$/i)
+        : byDesc(/men'?s shoes|^uk$/i);
+    const wantedNums = fit.sizes
+      .map((s) => s.match(/^(?:UK\s*)?(\d{1,2}(?:\.5)?)$/i)?.[1])
+      .filter(Boolean);
+    for (const g of shoeGroups) {
+      for (const s of g.sizes ?? []) {
+        const num = s.title.match(/^(?:UK\s*)?(\d{1,2}(?:\.5)?)$/i)?.[1];
+        if (num && wantedNums.includes(num)) ids.add(s.id);
+      }
+    }
+    return [...ids];
+  }
+
+  if (fit.sizes?.length) {
+    const letterGroups =
+      department === "women"
+        ? byDesc(/women'?s items|^s\/m\/l$/i)
+        : department === "men"
+          ? byDesc(/men'?s sizes|^s\/m\/l$/i)
+          : byDesc(/men'?s sizes|women'?s items|^s\/m\/l$/i);
+    for (const g of letterGroups) {
+      for (const s of g.sizes ?? []) {
+        const lead = s.title.split("/")[0].trim().toUpperCase();
+        if (fit.sizes.includes(lead)) ids.add(s.id);
+      }
+    }
+  }
+  return [...ids];
 }

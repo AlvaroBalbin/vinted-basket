@@ -45,6 +45,8 @@ const profile = z.strictObject({
   minCondition: z.enum(["good", "very_good", "new_without_tags", "new_with_tags"]).optional().describe("Minimum acceptable listing condition."),
   minSellerStars: z.number().min(0).max(5).optional().describe("Minimum seller star rating for sellers with 5+ reviews. Defaults to 4.0."),
   minSellerReviews: z.number().int().min(0).max(1000).optional().describe("Minimum seller review count. Defaults to 0."),
+  vision: z.boolean().optional().describe("Run built-in multimodal vision triage on finalist photos when a vision API key is configured."),
+  allowMonogram: z.boolean().optional().describe("Allow listings with visible personal initials/monogramming in vision triage."),
 });
 
 const listing = z.object({
@@ -118,12 +120,13 @@ server.registerTool(
       links: z.array(z.string().url()).min(1).max(8).describe("1 to 8 Vinted listing URLs to inspect visually."),
       kind: kind.optional().describe("Item kind for kind-specific visual verification checklist (defaults to items)."),
       outputDir: z.string().optional().describe("Optional directory to save photos, gallery.html, and contact-sheet.jpg."),
+      vision: z.boolean().optional().describe("Run automated multimodal vision triage on the photos (requires GEMINI_API_KEY, OPENAI_API_KEY or ANTHROPIC_API_KEY)."),
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
-  async ({ links, kind: itemKind, outputDir }) => {
+  async ({ links, kind: itemKind, outputDir, vision }) => {
     try {
-      const inspected = await inspectLiveListings(links, { kind: itemKind ?? "items", outputDir });
+      const inspected = await inspectLiveListings(links, { kind: itemKind ?? "items", outputDir, vision: vision === true });
       return {
         structuredContent: inspected,
         content: [{ type: "text", text: JSON.stringify(inspected) }],

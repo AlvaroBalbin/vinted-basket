@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { getSeller } from "../vendor/vinted-client/endpoints.js";
 import { PublicVintedTransport, readListing } from "./provider.js";
 import { disclosedDefects, listingPriceNotes } from "./engine.js";
+import { triageListingPhotos } from "./vision.js";
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 const VALID_HOST = /^images\d*\.vinted\.net$/;
@@ -229,6 +230,8 @@ export async function inspectLiveListings(
     outputDir,
     maxPhotosPerItem = 5,
     makeContactSheet = true,
+    vision = false,
+    visionAnalyze,
     client = new PublicVintedTransport(),
     fetcher = fetch,
   } = {},
@@ -265,11 +268,15 @@ export async function inspectLiveListings(
       }
     }
     const notes = listingPriceNotes(item, { delivery: 4.5 });
+    const visionVerdict = vision
+      ? await triageListingPhotos(item, { clean: true }, { fetcher, analyze: visionAnalyze })
+      : null;
     items.push({
       ...item,
       estimatedDelivered: notes.estimatedDelivered,
       disclosures: notes.disclosures,
       defect: disclosedDefects(`${item.title} ${item.description || ""}`),
+      ...(visionVerdict ? { vision: visionVerdict } : {}),
     });
   }
   const photos = await downloadListingPhotos(items, {

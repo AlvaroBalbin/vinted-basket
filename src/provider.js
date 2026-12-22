@@ -11,7 +11,9 @@ import {
   getMarketplace,
   resolveBrandId,
   resolveColorIds,
+  resolveSizeIds,
 } from "./vinted-filters.js";
+import { triageFinalists } from "./vision.js";
 
 export class ProviderError extends Error {
   constructor(message) {
@@ -303,7 +305,7 @@ export async function discover(
   profile,
   { client = new PublicVintedTransport(), onProgress = () => {}, expandWardrobes = true,
     extraSearches = true, onSnapshot, preview = false, deep = false, excludeIds = new Set(),
-    seedBasket = [], personal, resolveFilters } = {},
+    seedBasket = [], personal, resolveFilters, vision, visionAnalyze } = {},
 ) {
   const items = [],
     warnings = [],
@@ -326,6 +328,10 @@ export async function discover(
       }
     }
     for (const want of profile.wants) {
+      const fit = profile.fitByKind[want.kind];
+      const sizeIds = useNative
+        ? await resolveSizeIds(client, want.kind, fit, profile.department, country)
+        : [];
       for (const brand of brands) {
         const isGenericKind = want.kind === "items" || want.kind === "accessories";
         const kind =
@@ -334,9 +340,8 @@ export async function discover(
             : isGenericKind
               ? ""
               : want.kind.replace(/s$/, "");
-        const collarCm = profile.fitByKind[want.kind].collarCm;
+        const collarCm = fit.collarCm;
         const collar = collarCm === null ? "" : String(collarSearchInches(collarCm));
-        const fit = profile.fitByKind[want.kind];
         const style = profile.styleByKind?.[want.kind]?.search;
         const query = isGenericKind
           ? [brand, style || profile.brief.slice(0, 48).trim()].filter(Boolean).join(" ")
@@ -358,6 +363,7 @@ export async function discover(
           brand,
           brandId: brandIdMap.get(brand) ?? null,
           colorIds,
+          sizeIds,
           collar,
           fits: 0,
         });
@@ -380,6 +386,7 @@ export async function discover(
         page,
         categoryId: catalogCategoryId(want.kind, profile.department),
         brandIds: entry.brandId ? [entry.brandId] : undefined,
+        sizeIds: entry.sizeIds?.length ? entry.sizeIds : undefined,
         colorIds: entry.colorIds?.length ? entry.colorIds : undefined,
         priceMax: localMax,
         condition: conditionFiltersFor(profile.minCondition),
@@ -654,6 +661,22 @@ export async function discover(
     warnings.push(`${droppedLowRating} listing${droppedLowRating === 1 ? "" : "s"} filtered out by seller reputation gate.`);
   if (checked.length + droppedLowRating < toVerify.length)
     warnings.push("Listings with unverified seller location were left out.");
+
+  let finalItems = checked;
+  let visionMeta = null;
+  const runVision = vision ?? (profile.vision === true || process.env.SCOUT_VISION === "1");
+  if (runVision && checked.length > 0) {
+    const triaged = await triageFinalists(checked, profile, {
+      limit: deep ? 10 : 6,
+      analyze: visionAnalyze,
+    });
+    finalItems = triaged.items;
+    visionMeta = { ...triaged.stats, rejectedItems: triaged.rejected };
+    for (const rej of triaged.rejected) {
+      warnings.push(`Vision rejected ${rej.title}: ${rej.reason}`);
+    }
+  }
+
   const wardrobeIds = new Set(wardrobeListings.map((item) => item.id));
   const comparisonRows = new Map(items.map((item) => [item.id, item]));
   for (const [id, item] of refreshed) {
@@ -664,12 +687,12 @@ export async function discover(
   const comparables = [...comparisonRows.values()];
   if (onSnapshot) await onSnapshot({
     capturedAt: new Date().toISOString(),
-    catalogue: checked.filter((item) => !wardrobeIds.has(item.id)),
-    wardrobe: checked.filter((item) => wardrobeIds.has(item.id)),
+    catalogue: finalItems.filter((item) => !wardrobeIds.has(item.id)),
+    wardrobe: finalItems.filter((item) => wardrobeIds.has(item.id)),
     comparables,
   });
   return {
-    items: checked,
+    items: finalItems,
     comparables,
     meta: {
       mode: "live",
@@ -680,16 +703,18 @@ export async function discover(
       wardrobesChecked,
       wardrobeItemsSeen,
       wardrobeDetailAttempts,
-      wardrobeMatches: checked.filter((item) => wardrobeIds.has(item.id)).length,
+      wardrobeMatches: finalItems.filter((item) => wardrobeIds.has(item.id)).length,
+      ...(visionMeta ? { vision: visionMeta } : {}),
       coverage: groups.map((group) => ({
         kind: group.want.kind,
         detailAttempts: group.checked + (wardrobeAttemptsByKind.get(group.want.kind) ?? 0),
         eligibleAfterDetail: qualified.filter((item) => item.kind === group.want.kind).length,
-        eligibleAfterSellerCheck: checked.filter((item) => item.kind === group.want.kind && eligible(item, profile)).length,
+        eligibleAfterSellerCheck: finalItems.filter((item) => item.kind === group.want.kind && eligible(item, profile)).length,
       })),
       warnings,
-      limits:
-        "Bounded search, not the entire marketplace. Label photos and authenticity have not been verified.",
+      limits: visionMeta?.reviewed
+        ? "Bounded search with automated photo triage on finalists. Authenticity still requires seller/brand verification."
+        : "Bounded search, not the entire marketplace. Label photos and authenticity have not been verified.",
     },
   };
 }

@@ -12,6 +12,7 @@ export const hostedContract = {
       colors: "Up to four colour names for server-side Vinted colour filtering",
       minCondition: "Optional minimum condition: good, very_good, new_without_tags or new_with_tags",
       minSellerStars: "Minimum seller rating for sellers with 5+ reviews (default 4.0)",
+      vision: "Optional boolean to run automated photo triage on finalists (requires vision API key)",
       strictFit: "Defaults to true. Use false when the shopper accepts unverified fit. Unknown sizes and measurements may then be omitted.",
       collar: "Shirt collar in cm. Vinted UK maps 16.5 inches to its 41 cm category. Keep seller-stated 42 cm out.",
       budget: "Total GBP including fees and estimated delivery",

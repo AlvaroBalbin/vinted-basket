@@ -93,9 +93,9 @@ npm run scout -- search examples/profile.json
 npm run scout -- import examples/profile.json https://www.vinted.co.uk/items/ITEM_ID
 
 # Inspect listings visually (downloads gallery photos + builds contact sheet & HTML report)
-npm run scout -- inspect https://www.vinted.co.uk/items/ITEM_ID
+npm run scout -- inspect https://www.vinted.co.uk/items/ITEM_ID --vision
 
-# Persistent watchlist & drop sniper (poll newest_first for new drops & price reductions)
+# Persistent watchlist & drop sniper (poll newest_first, track sold-price comps & alert on drops)
 npm run watch -- add pampeano-belts examples/profile.json --max-alert-price 42
 npm run watch -- poll pampeano-belts
 npm run watch -- run pampeano-belts --interval 300
@@ -192,7 +192,7 @@ Run `node scripts/feed.mjs watch work/feed-state.json` to poll the authorised HT
 
 ## Hosted search API
 
-Run `node scripts/dev.mjs --hosted` or build the included Dockerfile. Set `SCOUT_FEED_FILE` for a synced feed or `SCOUT_HOSTED_LIVE=1` to use Scout's existing UK catalogue search. If you configure a feed, Scout uses it and reports a stale or unavailable feed as an error. Expose the service over HTTPS. `PORT` defaults to 4317. Set `SCOUT_SEARCH_TOKEN` for bearer authentication when sharing privately. `GET /v1/health` checks the process and `POST /v1/search` accepts the same brief as the local search API, with optional `"depth":"deep"`. The service is read-only.
+Run `node scripts/dev.mjs --hosted` or build the included Dockerfile. Set `SCOUT_FEED_FILE` for a synced feed or `SCOUT_HOSTED_LIVE=1` to use Scout's existing UK catalogue search. Optional hosted environment variables: `GEMINI_API_KEY` (or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) plus `SCOUT_VISION=1` for automatic finalist photo triage; `SCOUT_WATCH_INTERVAL_SECONDS=300` with `SCOUT_TELEGRAM_BOT_TOKEN` + `SCOUT_TELEGRAM_CHAT_ID` (or `SCOUT_WEBHOOK_URL`) for 24/7 background watchlist alerts (`GET /v1/watches`). If you configure a feed, Scout uses it and reports a stale or unavailable feed as an error. Expose the service over HTTPS. `PORT` defaults to 4317. Set `SCOUT_SEARCH_TOKEN` for bearer authentication when sharing privately. `GET /v1/health` checks the process and `POST /v1/search` accepts the same brief as the local search API, with optional `"depth":"deep"`. The service is read-only.
 
 Once you have a hosted URL, paste this into an agent chat with HTTP or terminal access. The `/start` route gives the agent the search instructions and request format.
 

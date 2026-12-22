@@ -10,8 +10,9 @@ const args = process.argv.slice(2);
 const json = args.includes("--json");
 const demo = args.includes("--demo");
 const stdin = args.includes("--stdin");
+const vision = args.includes("--vision");
 const [command = "wizard", profilePath, ...rest] = args.filter(
-  (arg) => !["--json", "--demo", "--stdin"].includes(arg),
+  (arg) => !["--json", "--demo", "--stdin", "--vision"].includes(arg),
 );
 const example = new URL("../examples/profile.json", import.meta.url);
 const money = (amount) => `£${amount.toFixed(2)}`;
@@ -124,9 +125,12 @@ try {
   if (["--help", "help", "-h"].includes(command)) {
     help();
   } else if (command === "inspect") {
-    const links = stdin ? (await readRequest()).links : [profilePath, ...rest].filter(Boolean);
-    const kind = stdin ? undefined : undefined;
-    const inspected = await inspectLiveListings(links, { kind: kind ?? "items" });
+    const req = stdin ? await readRequest() : null;
+    const links = req ? req.links : [profilePath, ...rest].filter(Boolean);
+    const inspected = await inspectLiveListings(links, {
+      kind: req?.kind ?? "items",
+      vision: vision || req?.vision === true,
+    });
     if (json) console.log(JSON.stringify(inspected, null, 2));
     else {
       console.log(`Inspected ${inspected.count} listing(s).`);
@@ -135,6 +139,9 @@ try {
       for (const item of inspected.items) {
         console.log(`\n${money(item.price)} (est ${money(item.estimatedDelivered)} del)  ${item.brand} ${item.title} (${item.size || "size unspecified"})`);
         console.log(`  Condition: ${item.condition} · Seller: ${item.sellerName || "unknown"} (${item.sellerStars ?? "?"}★ / ${item.sellerReviews ?? "?"}) · Photos saved: ${item.localPhotos.length}`);
+        if (item.vision?.status && item.vision.status !== "skipped") {
+          console.log(`  Vision [${item.vision.status}]: ${item.vision.styleSummary || item.vision.rejectReason || "checked"}`);
+        }
         if (item.disclosures.length) console.log(`  Disclosures: ${item.disclosures.map((d) => `${d.type}: ${d.text}`).join(" | ")}`);
         console.log(`  ${item.url}`);
       }

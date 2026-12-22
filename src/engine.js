@@ -203,6 +203,8 @@ export function validateProfile(input) {
     ...(minCondition ? { minCondition } : {}),
     ...(minSellerStars !== 4.0 ? { minSellerStars } : {}),
     ...(minSellerReviews > 0 ? { minSellerReviews } : {}),
+    ...(input.vision === true ? { vision: true } : {}),
+    ...(input.allowMonogram === true ? { allowMonogram: true } : {}),
   };
 }
 
@@ -792,6 +794,10 @@ export function rankItems(items, p, { comparables = items, source = "supplied_li
         reasons.push(`New seller (${item.sellerReviews} review${item.sellerReviews === 1 ? "" : "s"}); check photos carefully`);
       if (Number.isFinite(item.favouriteCount) && item.favouriteCount >= 5)
         reasons.push(`${item.favouriteCount} favourites on Vinted`);
+      if (item.vision?.status === "passed" && item.vision.styleSummary)
+        reasons.push(`Photos verified: ${item.vision.styleSummary}`);
+      else if (item.vision?.status === "flagged" && item.vision.visibleDefects?.length)
+        reasons.push(`Photo note: ${item.vision.visibleDefects[0]}`);
       const scopedStyle = p.styleByKind?.[item.kind];
       const styleEvidence = listingStyleEvidence(item, scopedStyle
         ? unique([...scopedStyle.prefer, ...(scopedStyle.require ?? [])]) : keywords);

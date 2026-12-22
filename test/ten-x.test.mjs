@@ -11,6 +11,8 @@ import {
 import { discover } from "../src/provider.js";
 import { downloadListingPhotos, visualChecklistFor } from "../src/photos.js";
 import { addWatch, listWatches, pollWatch, removeWatch } from "../src/watchlist.js";
+import { resolveSizeIds } from "../src/vinted-filters.js";
+import { triageListingPhotos, visionRejectReason } from "../src/vision.js";
 
 test("open-world kinds work without clothing sizes and enforce knockoff, packaging, condition and seller gates", () => {
   const open = validateProfile({
@@ -268,4 +270,157 @@ test("watchlist tracks baseline, detects new drops and price drops, and fires we
 
   assert.equal((await removeWatch("pampeano-belts", { file })).removed, true);
   assert.equal((await listWatches({ file })).length, 0);
+});
+
+test("server-side resolveSizeIds maps collars, letter sizes, waists, UK shoes and belt lengths", async () => {
+  const mockClient = {
+    apiGet: async () => ({
+      size_groups: [
+        { id: 14, caption: "Size", description: "Men's sizes", sizes: [{ id: 208, title: "M" }, { id: 209, title: "L" }] },
+        { id: 74, caption: "Size", description: "Men's shirts", sizes: [{ id: 1532, title: "16 in | 40 cm" }, { id: 1533, title: "16.5 in | 41 cm" }] },
+        { id: 77, caption: "Size", description: "Men's trousers", sizes: [{ id: 1641, title: "W33" }, { id: 1642, title: "W34" }] },
+        { id: 38, caption: "Size", description: "Men's shoes", sizes: [{ id: 785, title: "8.5" }, { id: 786, title: "9" }] },
+        { id: 63, caption: "Size", description: "Men's belts", sizes: [
+          { id: 1437, title: "34 in | 85 cm" }, { id: 1438, title: "36 in | 90 cm" },
+          { id: 1439, title: "38 in | 95 cm" }, { id: 1440, title: "40 in | 100 cm" }, { id: 1445, title: "Adjustable" },
+        ] },
+        { id: 64, caption: "Size", description: "Women's belts", sizes: [{ id: 1450, title: "34 inches" }, { id: 1451, title: "36 inches" }] },
+      ],
+    }),
+  };
+  assert.deepEqual(await resolveSizeIds(mockClient, "shirts", { collarCm: 41 }, "men", "uk"), [1533]);
+  assert.deepEqual(await resolveSizeIds(mockClient, "jumpers", { sizes: ["L"] }, "men", "uk"), [209]);
+  assert.deepEqual(await resolveSizeIds(mockClient, "trousers", { waistIn: [33, 34] }, "men", "uk"), [1641, 1642]);
+  assert.deepEqual(await resolveSizeIds(mockClient, "shoes", { sizes: ["UK 9"] }, "men", "uk"), [786]);
+  const beltIds = await resolveSizeIds(mockClient, "belts", { lengthCm: [85, 95] }, "men", "uk");
+  assert.ok(beltIds.includes(1437) && beltIds.includes(1438) && beltIds.includes(1439) && beltIds.includes(1445));
+  assert.ok(beltIds.includes(1450) && beltIds.includes(1451));
+  assert.ok(!beltIds.includes(1440));
+});
+
+test("built-in vision triage rejects monogrammed and style-mismatched finalists and skips cleanly without an API key", async () => {
+  const skipped = await triageListingPhotos({ id: "1", kind: "belts", title: "Pampeano belt" }, {}, { env: {} });
+  assert.equal(skipped.status, "skipped");
+  assert.equal(skipped.provider, "none");
+
+  assert.match(
+    visionRejectReason({ hasMonogramOrInitials: true, monogramText: "TMM", confidence: "high" }, {}),
+    /TMM/,
+  );
+  assert.equal(
+    visionRejectReason({ hasMonogramOrInitials: true, monogramText: "TMM", confidence: "high" }, { allowMonogram: true }),
+    null,
+  );
+
+  const profile = validateProfile({
+    wants: { belts: 1 },
+    brands: "Pampeano",
+    fitByKind: { belts: { lengthCm: [85, 95] } },
+    budget: 80,
+    vision: true,
+  });
+  const stub = (id, title, price) => ({
+    id,
+    title,
+    url: `https://www.vinted.co.uk/items/${id}-pampeano-belt`,
+    user: { id: 900 + id },
+    price: { amount: price, currencyCode: "GBP" },
+    itemBox: { firstLine: "Pampeano", secondLine: "36 in | 90 cm · New without tags" },
+  });
+  const client = {
+    pageGet: async () => ({
+      items: [stub(1, "Pampeano polo belt 90cm", 45), stub(2, "Pampeano polo belt 90cm", 48)],
+      pagination: { currentPage: 1, totalPages: 1, totalEntries: 2, perPage: 96 },
+    }),
+    fetchHtml: async (url) => {
+      const id = Number(url.match(/\/items\/(\d+)/)[1]);
+      const product = {
+        "@type": "Product",
+        name: "Pampeano polo belt 90cm",
+        brand: { name: "Pampeano" },
+        offers: { price: id === 1 ? 45 : 48, priceCurrency: "GBP", availability: "https://schema.org/InStock" },
+      };
+      return {
+        body: `<script type="application/ld+json">${JSON.stringify(product)}</script>
+          <div itemprop="size"><span>36 in | 90 cm</span></div>
+          <div itemprop="status"><span>New without tags</span></div>
+          <a href="/member/${900 + id}">Seller</a>`,
+      };
+    },
+    apiGet: async (_country, path) => {
+      const uid = Number(path.split("/").pop());
+      return { user: { id: uid, login: `seller-${uid}`, country_code: "UK", feedback_reputation: 0.99, feedback_count: 40 } };
+    },
+  };
+  const found = await discover(profile, {
+    client,
+    extraSearches: false,
+    expandWardrobes: false,
+    resolveFilters: false,
+    vision: true,
+    visionAnalyze: async (item) =>
+      item.id === "1"
+        ? { hasMonogramOrInitials: true, monogramText: "TMM", visibleDefects: [], matchesRequestedStyle: true, confidence: "high" }
+        : { hasMonogramOrInitials: false, visibleLabelSize: "90", visibleDefects: [], styleSummary: "Green/navy woven polo belt", matchesRequestedStyle: true, confidence: "high" },
+  });
+  assert.deepEqual(found.items.map((i) => i.id), ["2"]);
+  assert.equal(found.meta.vision.rejected, 1);
+  assert.equal(found.meta.vision.reviewed, 2);
+  const result = makeResult(found.items, profile, found.meta, found.comparables);
+  assert.ok(result.basket.items[0].reasons.some((r) => /Photos verified: Green\/navy/.test(r)));
+});
+
+test("watchlist tracks disappeared listings as completed sales and computes soldMedian", async (t) => {
+  const dir = await mkdtemp(join(process.cwd(), "scout-sold-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "watchlist.json");
+  await addWatch("belts-sold", {
+    wants: { belts: 1 },
+    brands: "Pampeano",
+    fitByKind: { belts: { lengthCm: [85, 95] } },
+    budget: 80,
+  }, { file });
+
+  let phase = 1;
+  const stub = (id, price) => ({
+    id,
+    title: "Pampeano polo belt",
+    url: `https://www.vinted.co.uk/items/${id}-pampeano-belt`,
+    user: { id: 800 + id },
+    price: { amount: price, currencyCode: "GBP" },
+    itemBox: { firstLine: "Pampeano", secondLine: "36 in | 90 cm · New without tags" },
+  });
+  const client = {
+    pageGet: async () => ({
+      items: phase === 1 ? [stub(10, 38), stub(11, 52)] : [stub(11, 52)],
+      pagination: { currentPage: 1, totalPages: 1, totalEntries: 2, perPage: 96 },
+    }),
+    fetchHtml: async (url) => {
+      const id = Number(url.match(/\/items\/(\d+)/)[1]);
+      const product = {
+        "@type": "Product",
+        name: "Pampeano polo belt",
+        brand: { name: "Pampeano" },
+        offers: { price: id === 10 ? 38 : 52, priceCurrency: "GBP", availability: "https://schema.org/InStock" },
+      };
+      return {
+        body: `<script type="application/ld+json">${JSON.stringify(product)}</script>
+          <div itemprop="size"><span>36 in | 90 cm</span></div>
+          <a href="/member/${800 + id}">Seller</a>`,
+      };
+    },
+    apiGet: async (_country, path) => {
+      const uid = Number(path.split("/").pop());
+      return { user: { id: uid, login: `seller-${uid}`, country_code: "UK", feedback_reputation: 0.99, feedback_count: 30 } };
+    },
+  };
+
+  await pollWatch("belts-sold", { file, client, notify: false, resolveFilters: false });
+  phase = 2;
+  const miss1 = await pollWatch("belts-sold", { file, client, notify: false, resolveFilters: false });
+  assert.equal(miss1.soldCount, 0);
+  const miss2 = await pollWatch("belts-sold", { file, client, notify: false, resolveFilters: false });
+  assert.equal(miss2.soldCount, 1);
+  assert.equal(miss2.soldMedian, 38);
+  assert.equal(miss2.newlySold[0].id, "uk:10");
 });

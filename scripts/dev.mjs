@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { api } from "../src/app.js";
 import { hostedContract } from "../src/hosted-contract.js";
+import { listWatches, pollWatch } from "../src/watchlist.js";
 
 const hosted = process.argv.includes("--hosted");
 const host = process.env.SCOUT_HOST ?? (hosted ? "0.0.0.0" : "127.0.0.1");
@@ -50,6 +51,15 @@ const server = createServer(async (incoming, outgoing) => {
         });
         return outgoing.end(incoming.method === "GET" ? quickstart : undefined);
       }
+      if (url.pathname === "/v1/watches") {
+        if (incoming.method !== "GET") return reply(outgoing, 405, "Use GET.");
+        const token = process.env.SCOUT_SEARCH_TOKEN;
+        if (token && incoming.headers.authorization !== `Bearer ${token}`)
+          return reply(outgoing, 401, "Search token required.");
+        const watches = await listWatches();
+        outgoing.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        return outgoing.end(JSON.stringify({ watches }));
+      }
       if (!["/v1/search", "/v1/health", "/v1/follow-up"].includes(url.pathname))
         return reply(outgoing, 404, "Not found.");
       const token = process.env.SCOUT_SEARCH_TOKEN;
@@ -81,3 +91,26 @@ const server = createServer(async (incoming, outgoing) => {
 server.listen(port, host, () =>
   console.log(`Secondhand Scout API listening at http://${host}:${server.address().port}`),
 );
+
+const watchIntervalSec = Number(process.env.SCOUT_WATCH_INTERVAL_SECONDS || 0);
+if (hosted && Number.isFinite(watchIntervalSec) && watchIntervalSec >= 60) {
+  let polling = false;
+  const runHostedWatch = async () => {
+    if (polling) return;
+    polling = true;
+    try {
+      const watches = await listWatches();
+      for (const w of watches) {
+        try {
+          await pollWatch(w.name);
+        } catch (err) {
+          console.error(`Watch poll error (${w.name}): ${err.message}`);
+        }
+      }
+    } finally {
+      polling = false;
+    }
+  };
+  const timer = setInterval(runHostedWatch, watchIntervalSec * 1000);
+  timer.unref?.();
+}

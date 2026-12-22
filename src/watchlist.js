@@ -20,7 +20,9 @@ import {
   getMarketplace,
   resolveBrandId,
   resolveColorIds,
+  resolveSizeIds,
 } from "./vinted-filters.js";
+import { triageListingPhotos } from "./vision.js";
 
 export const defaultWatchlistPath = () =>
   resolve(process.env.SCOUT_WATCHLIST_FILE || join(homedir(), ".secondhand-scout", "watchlist.json"));
@@ -137,6 +139,8 @@ export async function addWatch(name, rawProfile, { maxAlertPrice = null, file = 
       validatedProfile: profile,
       maxAlertPrice: maxAlertPrice !== null ? Number(maxAlertPrice) : existing?.maxAlertPrice ?? null,
       marketMedian: existing?.marketMedian ?? null,
+      soldMedian: existing?.soldMedian ?? null,
+      soldHistory: existing?.soldHistory ?? [],
       seen: existing?.seen ?? {},
     };
     await writeStore(file, store);
@@ -169,6 +173,8 @@ export async function listWatches({ file = defaultWatchlistPath() } = {}) {
     lastPolledAt: w.lastPolledAt,
     maxAlertPrice: w.maxAlertPrice,
     marketMedian: w.marketMedian,
+    soldMedian: w.soldMedian ?? null,
+    soldCount: (w.soldHistory ?? []).length,
     seenCount: Object.keys(w.seen ?? {}).length,
     profile: w.profile,
   }));
@@ -231,6 +237,8 @@ export async function pollWatch(
     maxDetailChecks = 6,
     fetcher = fetch,
     resolveFilters,
+    vision,
+    visionAnalyze,
   } = {},
 ) {
   const key = validName(name);
@@ -264,6 +272,9 @@ export async function pollWatch(
             ? ""
             : want.kind.replace(/s$/, "");
         const style = profile.styleByKind?.[want.kind]?.search || "";
+        const sizeIds = useNative
+          ? await resolveSizeIds(client, want.kind, profile.fitByKind[want.kind], profile.department, country)
+          : [];
         for (const brand of brands) {
           const brandId = useNative && brand ? await resolveBrandId(client, brand, country) : null;
           const query = isGeneric
@@ -274,6 +285,7 @@ export async function pollWatch(
             country,
             categoryId: catalogCategoryId(want.kind, profile.department),
             brandIds: brandId ? [brandId] : undefined,
+            sizeIds: sizeIds.length ? sizeIds : undefined,
             colorIds: colorIds.length ? colorIds : undefined,
             priceMax: localMax,
             condition: conditionFiltersFor(profile.minCondition),
@@ -300,6 +312,9 @@ export async function pollWatch(
     const marketMedian = median(eligibleStubs.map(({ stub }) => stub.price)) ?? watch.marketMedian ?? null;
     const rawNewDrops = [];
     const rawPriceDrops = [];
+    const currentEligibleKeys = new Set(eligibleStubs.map(({ key: k }) => k));
+    const soldHistory = Array.isArray(watch.soldHistory) ? [...watch.soldHistory] : [];
+    const newlySold = [];
 
     for (const { key: itemKey, stub } of eligibleStubs) {
       const prev = seen[itemKey];
@@ -310,14 +325,20 @@ export async function pollWatch(
           price: stub.price,
           lowestPrice: stub.price,
           title: stub.title,
+          brand: stub.brand,
+          size: stub.size,
           url: stub.url,
           condition: stub.condition,
           sellerId: stub.sellerId,
+          active: true,
+          misses: 0,
         };
         if (!isBaseline) rawNewDrops.push(stub);
       } else {
         const dropped = prev.price - stub.price;
         prev.lastSeenAt = now;
+        prev.active = true;
+        prev.misses = 0;
         if (dropped >= 1) {
           rawPriceDrops.push({ ...stub, previousPrice: prev.price, priceDropAmount: round(dropped) });
         }
@@ -325,6 +346,39 @@ export async function pollWatch(
         prev.lowestPrice = Math.min(prev.lowestPrice ?? stub.price, stub.price);
       }
     }
+
+    // Track completed sales / disappeared listings across polls to build sold-price comps.
+    if (!isBaseline && observed.length > 0) {
+      for (const [itemKey, record] of Object.entries(seen)) {
+        if (record.active === false || currentEligibleKeys.has(itemKey) || observedKeys.has(itemKey)) continue;
+        record.misses = (record.misses ?? 0) + 1;
+        if (record.misses >= 2) {
+          record.active = false;
+          record.goneAt = now;
+          const sale = {
+            id: itemKey,
+            title: record.title,
+            brand: record.brand || "",
+            size: record.size || "",
+            condition: record.condition || "",
+            price: record.price,
+            lowestPrice: record.lowestPrice ?? record.price,
+            firstSeenAt: record.firstSeenAt,
+            goneAt: now,
+          };
+          soldHistory.push(sale);
+          newlySold.push(sale);
+        }
+      }
+    }
+    const trimmedSold = soldHistory.slice(-500);
+    const soldMedian = median(trimmedSold.map((s) => s.price));
+    const referenceMedian =
+      trimmedSold.length >= 3 && soldMedian !== null
+        ? marketMedian !== null
+          ? Math.min(marketMedian, soldMedian)
+          : soldMedian
+        : marketMedian;
 
     // Verify new/dropped candidates (or top baseline deals on first run).
     const toCheck = (isBaseline
@@ -375,14 +429,21 @@ export async function pollWatch(
         }
         const cost = calculateCosts([merged], profile);
         const fit = assessFit(merged, profile);
-        const belowMedian = marketMedian !== null ? round(marketMedian - merged.price) : null;
+        const runVision = vision ?? (profile.vision === true || process.env.SCOUT_VISION === "1");
+        let visionVerdict = null;
+        if (runVision) {
+          visionVerdict = await triageListingPhotos(merged, profile, { fetcher, analyze: visionAnalyze });
+          if (visionVerdict.status === "rejected") continue;
+        }
+        const belowMedian = referenceMedian !== null ? round(referenceMedian - merged.price) : null;
         const condRank = conditionScore(merged.condition) ?? 1;
         const isHot =
           (watch.maxAlertPrice !== null && merged.price <= watch.maxAlertPrice) ||
-          (belowMedian !== null && belowMedian >= Math.max(5, marketMedian * 0.15) && condRank >= 2);
+          (belowMedian !== null && belowMedian >= Math.max(5, referenceMedian * 0.15) && condRank >= 2);
         verified.push({
           ...merged,
           fit,
+          ...(visionVerdict ? { vision: visionVerdict } : {}),
           estimatedDelivered: cost.total,
           belowMedian,
           isHot,
@@ -403,6 +464,8 @@ export async function pollWatch(
     }
     watch.lastPolledAt = now;
     watch.marketMedian = marketMedian;
+    watch.soldMedian = soldMedian;
+    watch.soldHistory = trimmedSold;
     await writeStore(file, store);
 
     const alerts = isBaseline ? [] : verified;
@@ -416,6 +479,9 @@ export async function pollWatch(
       eligibleStubs: eligibleStubs.length,
       seenTotal: Object.keys(watch.seen).length,
       marketMedian,
+      soldMedian,
+      soldCount: trimmedSold.length,
+      newlySold,
       newDrops: isBaseline ? [] : verified.filter((v) => v.alertType === "new_drop"),
       priceDrops: verified.filter((v) => v.alertType === "price_drop"),
       hotDeals: verified.filter((v) => v.isHot),
