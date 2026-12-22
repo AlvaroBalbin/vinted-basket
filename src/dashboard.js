@@ -118,6 +118,7 @@ export function dashboardHtml() {
 
 <div class="tabs">
   <button class="tab active" data-tab="feed">Grail Feed</button>
+  <button class="tab" data-tab="sellers">Solid Profiles</button>
   <button class="tab" data-tab="watches">Watches</button>
   <button class="tab" data-tab="search">Live Search</button>
 </div>
@@ -126,6 +127,50 @@ export function dashboardHtml() {
   <section id="tab-feed">
     <div id="feed-filters" class="toolbar"></div>
     <div id="feed-grid" class="grid"></div>
+  </section>
+
+  <section id="tab-sellers" class="hidden">
+    <div class="panel">
+      <strong style="display:block;margin-bottom:10px;">Saved Solid Profiles (Single-Parcel Bundling)</strong>
+      <div id="sellers-saved"></div>
+      <form id="form-save-seller" class="form-grid" style="margin-top:12px;">
+        <label style="grid-column:span 2;">Paste Vinted Profile URL or ID<input name="url" placeholder="https://www.vinted.co.uk/member/57198604-mrsringo36" required></label>
+        <label>Note<input name="note" placeholder="Curated vintage / tweed / pro seller"></label>
+        <div style="display:flex;align-items:flex-end;">
+          <button type="submit" class="btn primary">Save Profile</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="panel">
+      <strong style="display:block;margin-bottom:10px;">Discover New Solid UK/EU Profiles</strong>
+      <form id="form-discover-sellers" class="form-grid">
+        <label>Item Type
+          <select name="kind">
+            <option value="shirts">shirts (16.5" / 41 cm)</option>
+            <option value="jackets">jackets (L / 40-42)</option>
+            <option value="trousers">trousers (W33 L33)</option>
+            <option value="jumpers">jumpers (M / L)</option>
+            <option value="belts">belts (85-95 cm)</option>
+            <option value="shoes">shoes</option>
+          </select>
+        </label>
+        <label>Brands (comma separated)<input name="brands" value="Ralph Lauren, Hackett, Barbour"></label>
+        <label>Measurement / Size<input name="measurement" value="collar=41" placeholder="collar=41 or waist=33,inseam=33 or L"></label>
+        <label>Max Item Budget GBP<input name="budget" type="number" value="65"></label>
+        <label>Min Reviews<input name="minReviews" type="number" value="30"></label>
+        <label>Min Stars<input name="minStars" type="number" step="0.1" value="4.8"></label>
+        <div style="grid-column:1/-1;display:flex;justify-content:flex-end;">
+          <button type="submit" class="btn primary" style="flex:0 0 auto;min-width:190px;">Find Solid Profiles</button>
+        </div>
+      </form>
+      <div id="sellers-discovered" style="margin-top:14px;"></div>
+    </div>
+
+    <div id="seller-mine-box" class="panel hidden">
+      <div id="seller-mine-header" style="margin-bottom:12px;"></div>
+      <div id="seller-mine-grid" class="grid"></div>
+    </div>
   </section>
 
   <section id="tab-watches" class="hidden">
@@ -215,7 +260,7 @@ export function dashboardHtml() {
 <div id="toast" class="toast hidden"></div>
 
 <script>
-const state = { feed: [], watches: [], filter: "all", token: localStorage.getItem("scout_token") || "" };
+const state = { feed: [], watches: [], sellers: [], filter: "all", token: localStorage.getItem("scout_token") || "" };
 const esc = (s) => String(s ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
 function toast(msg) {
   const el = document.getElementById("toast");
@@ -348,19 +393,39 @@ function renderWatches() {
   ).join("") : '<div class="empty">No watches configured yet. Add one below.</div>';
 }
 
+function renderSellers() {
+  const el = document.getElementById("sellers-saved");
+  el.innerHTML = state.sellers.length ? state.sellers.map(s =>
+    '<div class="watch-row">' +
+      '<div><strong>' + esc(s.username || s.id) + '</strong> ' +
+        (s.isPro ? '<span class="badge vision">Pro</span> ' : '') +
+        (s.canBundle ? '<span class="badge cond">Bundles</span> ' : '') +
+        (s.bundleDiscount ? '<span class="badge hot">Bundle % Off</span>' : '') +
+      '<div class="sub">' + esc(s.stars ?? "?") + '★ (' + esc(s.reviews) + ' reviews) &middot; ' + esc(s.itemCount) + ' active items' +
+        (s.note ? ' &middot; ' + esc(s.note) : '') + '</div></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+        '<button class="btn primary" style="flex:0 0 auto" onclick="mineSeller(\\'' + esc(s.id) + '\\', \\'' + esc(s.username || s.id) + '\\', this)">Mine My Sizes</button>' +
+        '<a class="btn" style="flex:0 0 auto" href="' + esc(s.profileUrl) + '" target="_blank" rel="noopener">Open</a>' +
+        '<button class="btn danger" style="flex:0 0 auto" onclick="delSeller(\\'' + esc(s.id) + '\\')">Remove</button>' +
+      '</div></div>'
+  ).join("") : '<div class="empty" style="padding:18px 0">No saved profiles yet. Paste a Vinted member URL below or run Discover.</div>';
+}
+
 async function refresh() {
   try {
-    const data = await apiCall("/v1/feed");
+    const [data, sellerData] = await Promise.all([apiCall("/v1/feed"), apiCall("/v1/sellers").catch(() => ({ sellers: [] }))]);
     state.feed = data.items || [];
     state.watches = data.watches || [];
+    state.sellers = sellerData.sellers || [];
     const pv = document.getElementById("pill-vision");
     pv.textContent = data.visionEnabled ? "Vision AI: " + data.visionProvider : "Vision AI: off";
     pv.className = "pill" + (data.visionEnabled ? " ok" : "");
-    document.getElementById("pill-watches").textContent = state.watches.length + " watches" + (data.watchIntervalSec ? " (" + Math.round(data.watchIntervalSec/60) + "m)" : "");
+    document.getElementById("pill-watches").textContent = state.watches.length + " watches · " + state.sellers.length + " profiles";
     const pt = document.getElementById("pill-tg");
     pt.textContent = data.telegramEnabled ? "Telegram: live" : "Telegram: off";
     pt.className = "pill" + (data.telegramEnabled ? " ok" : "");
     renderFeed();
+    renderSellers();
     renderWatches();
   } catch (e) {
     console.error(e);
@@ -393,11 +458,101 @@ window.delWatch = async (name) => {
   } catch (e) { toast(e.message); }
 };
 
+window.delSeller = async (id) => {
+  try {
+    await apiCall("/v1/sellers/" + encodeURIComponent(id), { method: "DELETE" });
+    toast("Removed profile");
+    await refresh();
+  } catch (e) { toast(e.message); }
+};
+window.saveProfileQuick = async (url, note) => {
+  try {
+    await apiCall("/v1/sellers", { method: "POST", body: JSON.stringify({ url, note }) });
+    toast("Saved solid profile");
+    await refresh();
+  } catch (e) { toast(e.message); }
+};
+window.mineSeller = async (id, label, btn) => {
+  if (btn) btn.disabled = true;
+  toast("Mining " + label + " wardrobe for your sizes (16.5\\", W33 L33, L)...");
+  try {
+    const myProfile = {
+      wants: { jackets: 2, shirts: 2, trousers: 1 },
+      department: "men",
+      fitByKind: {
+        jackets: { sizes: ["L", "M"] },
+        shirts: { collarCm: 41 },
+        trousers: { waistIn: 33, inseamIn: [32, 34] },
+      },
+      minCondition: "good",
+      budget: 180,
+      strictFit: false,
+      vision: false,
+    };
+    const res = await apiCall("/v1/sellers/" + encodeURIComponent(id) + "/mine", {
+      method: "POST",
+      body: JSON.stringify({ profile: myProfile, maxPages: 3 }),
+    });
+    const box = document.getElementById("seller-mine-box");
+    box.classList.remove("hidden");
+    const b = res.bundle;
+    document.getElementById("seller-mine-header").innerHTML =
+      '<strong>' + esc(res.seller.username) + ' Single-Parcel Bundle</strong>' +
+      '<div class="sub">Scanned ' + esc(res.scannedItems) + ' items &middot; ' + esc(res.matchedStubs) + ' size matches &middot; ' +
+      esc(b.items.length) + ' basket picks for <strong>£' + Number(b.estimatedTotal).toFixed(2) + '</strong> est. delivered ' +
+      '(saves <strong style="color:#6ee7b7">£' + Number(b.totalSaved).toFixed(2) + '</strong> in postage/discounts vs separate sellers)</div>';
+    document.getElementById("seller-mine-grid").innerHTML = res.items.length
+      ? res.items.map(i => renderCard(i, false)).join("")
+      : '<div class="empty" style="grid-column:1/-1">No items matched your exact sizes in the newest ' + esc(res.scannedItems) + ' listings.</div>';
+    box.scrollIntoView({ behavior: "smooth" });
+  } catch (e) { toast(e.message); }
+  finally { if (btn) btn.disabled = false; }
+};
+
 document.querySelectorAll(".tab").forEach(btn => btn.onclick = () => {
   document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
   btn.classList.add("active");
-  ["feed","watches","search"].forEach(t => document.getElementById("tab-" + t).classList.toggle("hidden", t !== btn.dataset.tab));
+  ["feed","sellers","watches","search"].forEach(t => document.getElementById("tab-" + t).classList.toggle("hidden", t !== btn.dataset.tab));
 });
+document.getElementById("form-save-seller").onsubmit = async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  await window.saveProfileQuick(fd.get("url"), fd.get("note"));
+  e.target.reset();
+};
+document.getElementById("form-discover-sellers").onsubmit = async (e) => {
+  e.preventDefault();
+  const btn = e.target.querySelector("button[type=submit]");
+  btn.disabled = true; toast("Scanning Vinted UK for high-trust multi-item profiles...");
+  try {
+    const fd = new FormData(e.target);
+    const profile = buildProfileFromForm(fd);
+    const res = await apiCall("/v1/sellers/discover", {
+      method: "POST",
+      body: JSON.stringify({
+        profile,
+        minReviews: Number(fd.get("minReviews") || 30),
+        minStars: Number(fd.get("minStars") || 4.8),
+      }),
+    });
+    const out = document.getElementById("sellers-discovered");
+    out.innerHTML = res.sellers.length ? res.sellers.map(s =>
+      '<div class="watch-row">' +
+        '<div><strong>' + esc(s.username) + '</strong> ' +
+          (s.isPro ? '<span class="badge vision">Pro</span> ' : '') +
+          '<span class="badge cond">' + esc(s.matchingItems) + ' matching items</span> ' +
+          (s.estimatedBundlePostageSaved > 0 ? '<span class="badge hot">Save £' + Number(s.estimatedBundlePostageSaved).toFixed(2) + ' postage</span>' : '') +
+        '<div class="sub">' + esc(s.stars) + '★ (' + esc(s.reviews) + ' reviews) &middot; ' + esc(s.itemCount) + ' total items &middot; Avg £' + esc(s.avgMatchPrice) + ' &middot; Brands: ' + esc(s.matchingBrands.join(", ")) + '</div></div>' +
+        '<div style="display:flex;gap:8px;">' +
+          '<button class="btn primary" style="flex:0 0 auto" onclick="saveProfileQuick(\\'' + esc(s.profileUrl) + '\\', \\'' + esc(s.matchingBrands.slice(0,2).join(", ")) + '\\')">Save</button>' +
+          '<button class="btn" style="flex:0 0 auto" onclick="mineSeller(\\'' + esc(s.id) + '\\', \\'' + esc(s.username) + '\\', this)">Mine</button>' +
+          '<a class="btn" style="flex:0 0 auto" href="' + esc(s.profileUrl) + '" target="_blank" rel="noopener">Open</a>' +
+        '</div></div>'
+    ).join("") : '<div class="empty">No matching 4.8★+ profiles found for that query. Try broader brands or lower min reviews.</div>';
+    toast("Found " + res.sellers.length + " solid profile(s) from " + res.scannedListings + " listings");
+  } catch (err) { toast(err.message); }
+  finally { btn.disabled = false; }
+};
 document.getElementById("btn-token").onclick = () => {
   const t = prompt("Enter API bearer token (leave blank to clear):", state.token);
   if (t !== null) { state.token = t.trim(); localStorage.setItem("scout_token", state.token); refresh(); }

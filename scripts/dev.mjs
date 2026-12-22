@@ -5,6 +5,7 @@ import { dashboardHtml } from "../src/dashboard.js";
 import { detectVisionProvider } from "../src/vision.js";
 import { handleTelegramUpdate, startTelegramPoller } from "../src/telegram.js";
 import { addWatch, getGrailFeed, listWatches, pollWatch, recordFeedAction, removeWatch } from "../src/watchlist.js";
+import { discoverSolidSellers, listSavedSellers, mineSellerWardrobe, removeSavedSeller, saveSeller } from "../src/sellers.js";
 
 const hosted = process.argv.includes("--hosted");
 const host = process.env.SCOUT_HOST ?? (hosted ? "0.0.0.0" : "127.0.0.1");
@@ -93,9 +94,11 @@ const server = createServer(async (incoming, outgoing) => {
         return sendJson(outgoing, 200, { ok: true, ...outcome });
       }
       const watchMatch = url.pathname.match(/^\/v1\/watches\/([a-z0-9_-]+)(\/poll)?$/i);
+      const sellerMatch = url.pathname.match(/^\/v1\/sellers\/([a-z0-9:_-]+)(\/mine)?$/i);
       const isKnownHosted =
-        ["/v1/search", "/v1/health", "/v1/follow-up", "/v1/feed", "/v1/feed/feedback", "/v1/watches"].includes(url.pathname) ||
-        Boolean(watchMatch);
+        ["/v1/search", "/v1/health", "/v1/follow-up", "/v1/feed", "/v1/feed/feedback", "/v1/watches", "/v1/sellers", "/v1/sellers/discover"].includes(url.pathname) ||
+        Boolean(watchMatch) ||
+        Boolean(sellerMatch);
       if (!isKnownHosted) return reply(outgoing, 404, "Not found.");
       const token = process.env.SCOUT_SEARCH_TOKEN;
       const isPublic = url.pathname === "/v1/health";
@@ -154,6 +157,63 @@ const server = createServer(async (incoming, outgoing) => {
           }
         }
         return reply(outgoing, 405, "Use DELETE or POST /poll.");
+      }
+      if (url.pathname === "/v1/sellers") {
+        if (incoming.method === "GET") return sendJson(outgoing, 200, { sellers: await listSavedSellers() });
+        if (incoming.method === "POST") {
+          try {
+            const body = JSON.parse((await readBody(incoming)).toString("utf8") || "{}");
+            return sendJson(outgoing, 200, await saveSeller(body.url ?? body.id, { note: body.note || "", country: body.country || "uk" }));
+          } catch (err) {
+            return reply(outgoing, err.status || 400, err.message);
+          }
+        }
+        return reply(outgoing, 405, "Use GET or POST.");
+      }
+      if (url.pathname === "/v1/sellers/discover") {
+        if (incoming.method !== "POST") return reply(outgoing, 405, "Use POST.");
+        try {
+          const body = JSON.parse((await readBody(incoming)).toString("utf8") || "{}");
+          return sendJson(
+            outgoing,
+            200,
+            await discoverSolidSellers(body.profile, {
+              minReviews: body.minReviews ?? 30,
+              minStars: body.minStars ?? 4.8,
+              maxSellers: Math.min(16, Number(body.maxSellers ?? 10) || 10),
+            }),
+          );
+        } catch (err) {
+          return reply(outgoing, err.status || 400, err.message);
+        }
+      }
+      if (sellerMatch) {
+        const [, sellerId, isMine] = sellerMatch;
+        if (isMine) {
+          if (incoming.method !== "POST") return reply(outgoing, 405, "Use POST.");
+          try {
+            const body = JSON.parse((await readBody(incoming)).toString("utf8") || "{}");
+            return sendJson(
+              outgoing,
+              200,
+              await mineSellerWardrobe(sellerId, body.profile, {
+                country: body.country || "uk",
+                maxPages: Math.min(4, Number(body.maxPages ?? 3) || 3),
+                vision: body.vision,
+              }),
+            );
+          } catch (err) {
+            return reply(outgoing, err.status || 400, err.message);
+          }
+        }
+        if (incoming.method === "DELETE") {
+          try {
+            return sendJson(outgoing, 200, await removeSavedSeller(sellerId));
+          } catch (err) {
+            return reply(outgoing, err.status || 400, err.message);
+          }
+        }
+        return reply(outgoing, 405, "Use DELETE or POST /mine.");
       }
       if (!["/v1/search", "/v1/health", "/v1/follow-up"].includes(url.pathname))
         return reply(outgoing, 404, "Not found.");

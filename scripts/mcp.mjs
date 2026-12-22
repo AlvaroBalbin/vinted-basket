@@ -5,6 +5,7 @@ import { KINDS } from "../src/engine.js";
 import { SUPPORTED_COUNTRIES } from "../src/vinted-filters.js";
 import { inspectLiveListings } from "../src/photos.js";
 import { addWatch, listWatches, pollWatch, removeWatch } from "../src/watchlist.js";
+import { discoverSolidSellers, mineSellerWardrobe } from "../src/sellers.js";
 import { runScout } from "./request.mjs";
 
 const kind = z.enum(Object.keys(KINDS));
@@ -160,6 +161,48 @@ server.registerTool(
         structuredContent: result,
         content: [{ type: "text", text: JSON.stringify(result) }],
       };
+    } catch (err) {
+      return { isError: true, content: [{ type: "text", text: err.message }] };
+    }
+  },
+);
+
+server.registerTool(
+  "find_solid_sellers",
+  {
+    description: "Discover high-trust multi-item Vinted seller profiles (4.8+ stars, bundleable, large wardrobes) matching your sizes and brands to save on postage.",
+    inputSchema: {
+      profile,
+      minReviews: z.number().int().min(0).max(5000).optional().describe("Minimum seller review count (default 30)."),
+      minStars: z.number().min(0).max(5).optional().describe("Minimum seller star rating (default 4.8)."),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  async ({ profile: brief, minReviews, minStars }) => {
+    try {
+      const res = await discoverSolidSellers({ department: "any", ...brief }, { minReviews: minReviews ?? 30, minStars: minStars ?? 4.8 });
+      return { structuredContent: res, content: [{ type: "text", text: JSON.stringify(res) }] };
+    } catch (err) {
+      return { isError: true, content: [{ type: "text", text: err.message }] };
+    }
+  },
+);
+
+server.registerTool(
+  "mine_seller",
+  {
+    description: "Mine a specific Vinted seller profile's wardrobe for items matching your sizes and build a single-parcel bundle with exact postage and discount savings.",
+    inputSchema: {
+      seller: z.string().min(1).describe("Full Vinted member profile URL or numeric seller ID."),
+      profile,
+      maxPages: z.number().int().min(1).max(5).optional().describe("Wardrobe pages to scan (96 items/page, default 3)."),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  async ({ seller, profile: brief, maxPages }) => {
+    try {
+      const res = await mineSellerWardrobe(seller, { department: "any", ...brief }, { maxPages: maxPages ?? 3 });
+      return { structuredContent: res, content: [{ type: "text", text: JSON.stringify(res) }] };
     } catch (err) {
       return { isError: true, content: [{ type: "text", text: err.message }] };
     }
