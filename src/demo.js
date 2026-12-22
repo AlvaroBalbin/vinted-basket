@@ -9,7 +9,7 @@ export function demoItems(profile) {
     const fit = profile.fitByKind[kind];
     const collar = fit.collarCm ?? 41;
     const measurements = Object.fromEntries(Object.entries(fit)
-      .filter(([key]) => ["pitToPitCm", "waistIn", "inseamIn"].includes(key))
+      .filter(([key]) => ["pitToPitCm", "waistIn", "inseamIn", "lengthCm"].includes(key))
       .map(([key, [min, max]]) => [key, (min + max) / 2]));
     const noun = {
       shirts: "Oxford shirt",
@@ -18,17 +18,31 @@ export function demoItems(profile) {
       jackets: "waxed jacket",
       trousers: "cotton chinos",
       shoes: "leather loafers",
+      belts: "leather polo belt",
+      shorts: "pleated cotton shorts",
+      bags: "leather weekend bag",
+      scarves: "silk square scarf",
+      watches: "dress watch",
+      accessories: "leather accessory",
+      items: "vintage item",
     }[kind];
     for (let n = 0; n < Math.min(qty + 3, 9); n++) {
       const price =
-        {
+        ({
           shirts: 8,
           jumpers: 14,
           gilets: 30,
           jackets: 45,
           trousers: 12,
           shoes: 24,
-        }[kind] +
+          belts: 28,
+          shorts: 12,
+          bags: 35,
+          scarves: 14,
+          watches: 60,
+          accessories: 18,
+          items: 20,
+        }[kind] ?? 20) +
         n * 3;
       const brand = brands[n % brands.length];
       const seller = "ABC"[n < 3 ? 0 : n % 3];

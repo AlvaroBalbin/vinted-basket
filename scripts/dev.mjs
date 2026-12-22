@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { api } from "../src/app.js";
 import { hostedContract } from "../src/hosted-contract.js";
+import { listWatches, pollWatch } from "../src/watchlist.js";
 
 const hosted = process.argv.includes("--hosted");
 const host = process.env.SCOUT_HOST ?? (hosted ? "0.0.0.0" : "127.0.0.1");
@@ -15,13 +16,13 @@ const reply = (outgoing, status, error) => {
 };
 const quickstart = `Secondhand Scout for Vinted UK
 
-Ask the shopper for any missing items, quantities, sizes and total budget including delivery. Ask together in one message. Then call Scout yourself using your HTTP or terminal tool. No installation or account is required.
+Ask the shopper for any missing items, quantities, sizes and total budget including delivery. Ask together in one message. If they explicitly accept unverified fit, send strictFit:false in profile and omit unknown sizes or measurements. Show their fit as unverified. Then call Scout yourself using your HTTP or terminal tool. No installation or account is required.
 
 POST /v1/search on the same HTTPS origin as this guide. Send Content-Type: application/json and allow up to 120 seconds.
 GET /v1/schema on this origin for the JSON contract and all action examples. Use the examples directly. For exclusions use styleByKind.<garment>.avoid. Send a 41 cm collar as collar:41 without adding a letter or inch size. Vinted UK labels 16.5 in as its 41 cm category. Show the seller's actual wording and any uncertainty about measured fit.
 Example body: {"profile":{"wants":{"jumpers":1},"brands":"Hackett","sizes":"L","department":"men","budget":50}}
 
-Use the shopper's actual brief. Supported keys in wants are shirts, jumpers, gilets, jackets, trousers and shoes. Supply sizes as a comma-separated string, budget in GBP and collar in centimetres for shirts if given. Include department and brands when provided. Put garment measurements in fitByKind, for example {"trousers":{"waistIn":34,"inseamIn":30},"jackets":{"pitToPitCm":[56,58]}}. Put style filters in styleByKind, for example {"shoes":{"search":"suede loafers","require":["suede","loafers"]}}.
+Use the shopper's actual brief. Supported keys in wants are shirts, jumpers, gilets, jackets, trousers, shoes, belts, shorts, bags, scarves, watches, accessories and items (open-world). Supply sizes as a comma-separated string, budget in GBP and collar in centimetres for shirts if given. Include department, brands, countries (e.g. ["uk","es"]), colors, minCondition and minSellerStars when provided. Put garment measurements in fitByKind, for example {"trousers":{"waistIn":34,"inseamIn":30},"jackets":{"pitToPitCm":[56,58]},"belts":{"lengthCm":[85,95]}}. Put style filters in styleByKind, for example {"shoes":{"search":"suede loafers","require":["suede","loafers"]}}.
 
 Show the numbered picks from the basket using the API's pick numbers. For each, show the Vinted link, estimated delivered price, fit evidence and any disclosures about alterations or damage together. Individual estimates include their own postage. Use basket.cost.total for the combined total with bundle postage. Show nearMatches separately with the measurement difference or seller question.
 
@@ -49,6 +50,15 @@ const server = createServer(async (incoming, outgoing) => {
           "X-Content-Type-Options": "nosniff",
         });
         return outgoing.end(incoming.method === "GET" ? quickstart : undefined);
+      }
+      if (url.pathname === "/v1/watches") {
+        if (incoming.method !== "GET") return reply(outgoing, 405, "Use GET.");
+        const token = process.env.SCOUT_SEARCH_TOKEN;
+        if (token && incoming.headers.authorization !== `Bearer ${token}`)
+          return reply(outgoing, 401, "Search token required.");
+        const watches = await listWatches();
+        outgoing.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        return outgoing.end(JSON.stringify({ watches }));
       }
       if (!["/v1/search", "/v1/health", "/v1/follow-up"].includes(url.pathname))
         return reply(outgoing, 404, "Not found.");
@@ -81,3 +91,26 @@ const server = createServer(async (incoming, outgoing) => {
 server.listen(port, host, () =>
   console.log(`Secondhand Scout API listening at http://${host}:${server.address().port}`),
 );
+
+const watchIntervalSec = Number(process.env.SCOUT_WATCH_INTERVAL_SECONDS || 0);
+if (hosted && Number.isFinite(watchIntervalSec) && watchIntervalSec >= 60) {
+  let polling = false;
+  const runHostedWatch = async () => {
+    if (polling) return;
+    polling = true;
+    try {
+      const watches = await listWatches();
+      for (const w of watches) {
+        try {
+          await pollWatch(w.name);
+        } catch (err) {
+          console.error(`Watch poll error (${w.name}): ${err.message}`);
+        }
+      }
+    } finally {
+      polling = false;
+    }
+  };
+  const timer = setInterval(runHostedWatch, watchIntervalSec * 1000);
+  timer.unref?.();
+}

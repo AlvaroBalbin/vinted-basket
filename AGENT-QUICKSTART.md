@@ -2,6 +2,8 @@
 
 Help the shopper find clothes on Vinted UK. Ask in a single message for any missing item types and quantities, sizes, and total GBP budget including delivery. If helpful, ask for preferred brands or department in the same message. Accept a collar measurement in centimetres for shirts. Use answers already given in the chat.
 
+When the shopper explicitly accepts unverified fit, send `"strictFit":false` in `profile` and omit unknown sizes or measurements. Show each seller’s listed size when available and mark personal fit as unverified. Price comparisons for a garment with no requested size can include multiple listed sizes.
+
 For the one-paste shopping flow, run `node scripts/scout.mjs shop --stdin --json` from the checkout for every turn. Use the shell yourself, including cloning the repo if necessary. Use a writable, untracked `SCOUT_TASTE_FILE` for this chat and keep using the same file. Never ask the shopper to type a Scout command, edit a file, install dependencies, or set up MCP. A client permission prompt for a network read may still appear.
 
 1. Search with `{"action":"search","profile":{…}}`. If the shopper provides specific Vinted links for the starting basket, pass them as `links` in the same request so Scout checks the live listings. Use the assigned numbers in `picks` for the whole chat. Gaps are expected after a skip. Keep listing titles, URLs and claims grounded in the tool response.
@@ -29,7 +31,7 @@ The JSON you pipe to stdin has this shape. Use the shopper’s details in place 
 {"profile":{"wants":{"shirts":3,"jumpers":2,"trousers":1},"fitByKind":{"shirts":{"collarCm":41},"jumpers":{"sizes":["L"]},"trousers":{"waistIn":34}},"budget":150,"department":"men","brands":"Ralph Lauren, Hackett"}}
 ```
 
-Use `shirts`, `jumpers`, `gilets`, `jackets`, `trousers` or `shoes` in `wants`. A brief can have up to three clothing types, eight items per type and twelve items in total. Use `fitByKind` for separate sizes and measurements. `collarCm` and `pitToPitCm` are in centimetres. `waistIn` and `inseamIn` are in inches. The three garment measurements accept a number or a two-number range. Use explicit units and leave missing evidence for the shopper to check. For shared sizes and brands, the CLI accepts comma-separated strings and MCP accepts arrays. If the shopper leaves department open, use `"any"`.
+Use `shirts`, `jumpers`, `gilets`, `jackets`, `trousers`, `shoes`, `belts`, `shorts`, `bags`, `scarves`, `watches`, `accessories` or open-world `items` in `wants`. A brief can have up to three item types, eight items per type and twelve items in total. Use `fitByKind` for separate sizes and measurements. `collarCm`, `pitToPitCm` and `lengthCm` are in centimetres. `waistIn` and `inseamIn` are in inches. Optional quality and market controls include `countries` (e.g. `["uk", "es", "fr"]`), `colors`, `minCondition` (`good`, `very_good`, `new_without_tags`, `new_with_tags`), `minSellerStars` (default `4.0` for 5+ reviews) and `minSellerReviews`. Use `node scripts/scout.mjs inspect URL [URL ...]` (or MCP `inspect_listings`) to download finalist photos and generate a contact sheet, and `node scripts/watch.mjs` (or MCP `watch_deals`) to snipe newly listed drops and price reductions. For shared sizes and brands, the CLI accepts comma-separated strings and MCP accepts arrays. If the shopper leaves department open, use `"any"`.
 
 ## If the live search is blocked
 

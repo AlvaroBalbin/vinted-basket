@@ -83,7 +83,7 @@ export async function guidedProfile(input = process.stdin, output = process.stde
     const wants = await ask(
       "What clothes do you want? (e.g. 3 shirts, 2 jumpers, 1 gilet) ",
       clothingList,
-      "Use shirts, jumpers, gilets, jackets, trousers or shoes. Up to 3 types, 8 of each and 12 items total.",
+      "Use shirts, jumpers, gilets, jackets, trousers, shoes or belts. Up to 3 types, 8 of each and 12 items total.",
     );
     const collar = wants.shirts ? await ask(
       "Shirt collar size in cm? (e.g. 41, Enter to skip) ",

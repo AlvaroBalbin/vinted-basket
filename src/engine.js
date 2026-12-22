@@ -1,3 +1,5 @@
+import { SUPPORTED_COUNTRIES } from "./vinted-filters.js";
+
 export class InputError extends Error {}
 export const KINDS = {
   shirts: "shirt",
@@ -6,6 +8,25 @@ export const KINDS = {
   jackets: "jacket",
   trousers: "trousers",
   shoes: "shoes",
+  belts: "belt",
+  shorts: "shorts",
+  bags: "bag",
+  scarves: "scarf",
+  watches: "watch",
+  accessories: "accessory",
+  items: "item",
+};
+const OPEN_SIZE_KINDS = new Set(["bags", "scarves", "watches", "accessories", "items"]);
+const CONDITION_RANK = {
+  satisfactory: 0,
+  good: 1,
+  "very good": 2,
+  very_good: 2,
+  new: 3,
+  "new without tags": 3,
+  new_without_tags: 3,
+  "new with tags": 4,
+  new_with_tags: 4,
 };
 export const round = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const norm = (s) =>
@@ -15,6 +36,7 @@ const norm = (s) =>
     .trim();
 const unique = (a) => [...new Set(a)];
 const marketCollars = { 39: 15.5, 40: 16, 41: 16.5, 42: 17, 43: 17.5, 44: 18 };
+const marketBeltCm = { 28: 70, 30: 75, 32: 80, 34: 85, 36: 90, 38: 95, 40: 100, 42: 105, 44: 110, 46: 115, 48: 120 };
 export function collarSearchInches(cm) {
   return marketCollars[cm] ?? Math.round((cm / 2.54) * 2) / 2;
 }
@@ -24,6 +46,7 @@ const measurementFields = {
   pitToPitCm: { label: "Pit-to-pit", min: 20, max: 110, unit: "cm", phrase: "pit[ -]+to[ -]+pit|armpit[ -]+to[ -]+armpit|p2p" },
   waistIn: { label: "Waist", min: 16, max: 80, unit: "in", phrase: "waist" },
   inseamIn: { label: "Inside leg", min: 10, max: 60, unit: "in", phrase: "inseam|inside leg" },
+  lengthCm: { label: "Length", min: 55, max: 160, unit: "cm", phrase: "(?:belt[ -]+)?length" },
 };
 
 function measurementRange(value, field) {
@@ -41,7 +64,9 @@ function garmentFits(input, wants, sizes, collar) {
   return Object.fromEntries(wants.map(({ kind }) => {
     const value = specified[kind] ?? {};
     const allowed = ["sizes", ...(kind === "shirts" ? ["collarCm"] : []),
-      ...(kind === "trousers" ? ["waistIn", "inseamIn"] : kind === "shoes" ? [] : ["pitToPitCm"])];
+      ...(kind === "trousers" || kind === "shorts" ? ["waistIn", "inseamIn"] :
+        kind === "belts" ? ["lengthCm", "waistIn"] :
+        kind === "shoes" || OPEN_SIZE_KINDS.has(kind) ? [] : ["pitToPitCm"])];
     if (typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((key) => !allowed.includes(key)))
       throw new InputError(`Unsupported fit field for ${kind}.`);
     const collarCm = value.collarCm ?? (kind === "shirts" ? collar : null);
@@ -51,8 +76,9 @@ function garmentFits(input, wants, sizes, collar) {
       .filter(([key]) => Object.hasOwn(value, key))
       .map(([key, field]) => [key, measurementRange(value[key], field)]));
     const localSizes = Object.hasOwn(value, "sizes") ? readSizes(value.sizes) :
-      collarCm !== null || Object.keys(measurements).length ? [] : sizes;
-    if (!validSizes(localSizes) || (!localSizes.length && collarCm === null && !Object.keys(measurements).length))
+      collarCm !== null || Object.keys(measurements).length || OPEN_SIZE_KINDS.has(kind) ? [] : sizes;
+    const missingFit = !localSizes.length && collarCm === null && !Object.keys(measurements).length;
+    if (!validSizes(localSizes) || (input.strictFit !== false && !OPEN_SIZE_KINDS.has(kind) && missingFit))
       throw new InputError(`Enter up to four sizes or a measurement for ${kind}.`);
     return [kind, { sizes: localSizes, collarCm, ...measurements }];
   }));
@@ -124,12 +150,40 @@ export function validateProfile(input) {
       "Enter a shirt collar size in centimetres, or leave it blank.",
     );
   const sizes = readSizes(input.sizes);
-  if (!validSizes(sizes) || (!sizes.length && collar === null && input.fitByKind == null))
+  const strictFit = input.strictFit !== false;
+  const needsSizes = wants.some(({ kind }) => !OPEN_SIZE_KINDS.has(kind));
+  if (!validSizes(sizes) || (strictFit && needsSizes && !sizes.length && collar === null && input.fitByKind == null))
     throw new InputError("Enter up to four clothing sizes, such as M, L.");
   const fitByKind = garmentFits(input, wants, sizes, collar);
   const department = ["men", "women", "any"].includes(input.department)
     ? input.department
     : "men";
+  const rawCountries = input.countries ?? (input.country ? [input.country] : ["uk"]);
+  const countries = unique(
+    (Array.isArray(rawCountries) ? rawCountries : String(rawCountries).split(","))
+      .map((c) => String(c).trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (!countries.length || countries.length > 5 || countries.some((c) => !SUPPORTED_COUNTRIES.includes(c)))
+    throw new InputError(`Choose up to five supported Vinted countries: ${SUPPORTED_COUNTRIES.join(", ")}.`);
+  const colors = unique(
+    (Array.isArray(input.colors) ? input.colors : String(input.colors ?? "").split(","))
+      .map((c) => String(c).trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (colors.length > 4 || colors.some((c) => c.length > 24))
+    throw new InputError("Use up to four colour names.");
+  const minCondition = input.minCondition == null || input.minCondition === ""
+    ? null
+    : String(input.minCondition).trim().toLowerCase().replace(/\s+/g, "_");
+  if (minCondition !== null && !["good", "very_good", "new_without_tags", "new_with_tags"].includes(minCondition))
+    throw new InputError("minCondition must be good, very_good, new_without_tags or new_with_tags.");
+  const minSellerStars = input.minSellerStars == null ? 4.0 : Number(input.minSellerStars);
+  if (!Number.isFinite(minSellerStars) || minSellerStars < 0 || minSellerStars > 5)
+    throw new InputError("minSellerStars must be between 0 and 5.");
+  const minSellerReviews = input.minSellerReviews == null ? 0 : Number(input.minSellerReviews);
+  if (!Number.isInteger(minSellerReviews) || minSellerReviews < 0 || minSellerReviews > 1000)
+    throw new InputError("minSellerReviews must be an integer between 0 and 1000.");
   return {
     budget,
     delivery,
@@ -142,8 +196,15 @@ export function validateProfile(input) {
     department,
     brief: String(input.brief ?? "").slice(0, 400),
     logos: !!input.logos,
-    strictFit: input.strictFit !== false,
+    strictFit,
     clean: input.clean !== false,
+    ...(countries.length > 1 || countries[0] !== "uk" ? { countries } : {}),
+    ...(colors.length ? { colors } : {}),
+    ...(minCondition ? { minCondition } : {}),
+    ...(minSellerStars !== 4.0 ? { minSellerStars } : {}),
+    ...(minSellerReviews > 0 ? { minSellerReviews } : {}),
+    ...(input.vision === true ? { vision: true } : {}),
+    ...(input.allowMonogram === true ? { allowMonogram: true } : {}),
   };
 }
 
@@ -165,6 +226,17 @@ export function kindMatches(item, kind) {
     return /gilet|gillet|body.?warmer|vest|waistcoat/.test(t);
   if (kind === "jackets") return /jacket|coat|blazer|parka/.test(t);
   if (kind === "trousers") return /trousers|chinos|jeans|pants/.test(t) && !/\bshorts\b/.test(t);
+  if (kind === "shorts") return /\bshorts?\b/.test(t) && !/\bshort[ -]?sleeve\b/.test(t);
+  if (kind === "belts")
+    return /\bbelts?\b/.test(t) &&
+      !/\bbelt\s*bags?\b|\bdog\b|\bcollars?\b|\bleads?\b|\bkeyrings?\b|\bkey\s*chains?\b|\bbracelets?\b|\bwallets?\b|\bbrowband\b|\bsaddle\b/.test(t);
+  if (kind === "bags")
+    return /\b(?:bag|tote|backpack|rucksack|satchel|briefcase|holdall|weekender|duff(?:le|el)|messenger|pouch|clutch|crossbody)\b/.test(t);
+  if (kind === "scarves")
+    return /\b(?:scarf|scarves|neckerchief|bandana|cravat|shawl|stole)\b/.test(t);
+  if (kind === "watches")
+    return /\b(?:watch|timepiece|chronograph)\b/.test(t) && !/\bwatch\s*strap\b/.test(t);
+  if (kind === "accessories" || kind === "items") return t.length > 0;
   return /shoes|loafers?|boots|trainers|sneakers|brogues/.test(t);
 }
 
@@ -223,9 +295,34 @@ function collarEvidence(item) {
   return [{ min: cm, max: cm }];
 }
 
+function beltLengthFromText(text, field) {
+  const clean = String(text ?? "").replace(/[’′]/g, "'");
+  const withoutTotal = clean.replace(/\b(?:total|overall|full|end[- ]to[- ]end)\s+length\b[^.!?\n,;]{0,30}/gi, " ");
+  for (const source of [withoutTotal, clean]) {
+    for (const match of source.matchAll(/\b(\d{2,3}(?:[.,]\d+)?)\s*cm\b/gi)) {
+      const value = Number(match[1].replace(",", "."));
+      if (value >= field.min && value <= field.max) return round(value);
+    }
+  }
+  for (const match of withoutTotal.matchAll(/\b(\d{2}(?:[.,]5)?)\s*(?:inches?\b|in\b|["”″]|'')/gi)) {
+    const inches = Number(match[1].replace(",", "."));
+    if (inches < 22 || inches > 56) continue;
+    const cm = marketBeltCm[inches] ?? round(inches * 2.54);
+    if (cm >= field.min && cm <= field.max) return cm;
+  }
+  return null;
+}
+
 function measured(item, key, field) {
   const supplied = item.measurements?.[key];
   if (Number.isFinite(supplied) && supplied >= field.min && supplied <= field.max) return supplied;
+  if (key === "lengthCm" && item.kind === "belts") {
+    for (const part of [item.size, item.title, item.description]) {
+      const cm = beltLengthFromText(part, field);
+      if (cm !== null) return cm;
+    }
+    return null;
+  }
   const phrase = key === "inseamIn" ? "inseam|inside leg(?: length)?" : key === "waistIn" ? "waist(?: size)?" : field.phrase;
   const pattern = new RegExp(`\\b(?:${phrase})\\s*(?:measures?\\s*)?[:=~–-]?\\s*(\\d{1,3}(?:[.,]\\d+)?)\\s*(cm\\b|inches?\\b|in\\b|["”″]|'')`, "i");
   const description = String(item.description ?? "").replace(/[’′]/g, "'");
@@ -239,7 +336,7 @@ function measured(item, key, field) {
   }
   if (key === "pitToPitCm") return null;
   for (const part of [description, title]) {
-    const pair = part.match(/\bw\s*(\d{2})\s*(?:[x×/]\s*)?l\s*(\d{2})\b/i) ??
+    const pair = part.match(/\bw\s*(\d{2})\s*(?:[x×/,]\s*)?l\s*(\d{2})\b/i) ??
       part.match(/\b(\d{2})\s*(?:["”″]|'')\s*waist\s*(?:and|[x×,])\s*(\d{2})\s*(?:["”″]|'')\s*(?:inside leg|length|inseam)\b/i);
     if (pair) {
       const value = Number(pair[key === "waistIn" ? 1 : 2]);
@@ -264,7 +361,7 @@ export function assessFit(item, p) {
     return { status: "excluded", note: "Children’s sizing." };
   if (
     p.department === "men" &&
-    /\bwomens?|ladies\b/.test(text + " " + norm(size))
+    /\bwomens?|ladies\b|\bpetite\b|\b(?:uk\s*)?size\s*(?:6|8|10|12)\s*\/\s*(?:8|10|12|14)\b/.test(text + " " + norm(size))
   )
     return { status: "excluded", note: "Listed as womenswear." };
   if (p.department === "women" && /\bmens?\b/.test(text))
@@ -307,13 +404,21 @@ export function assessFit(item, p) {
         `${field.label} evidence is ${value} ${field.unit}${matches ? "." : ", outside your range."}`,
       ...(value === null ? { question: key === "pitToPitCm"
         ? "Could you measure it flat from armpit to armpit in cm?"
-        : `Could you measure the ${field.label.toLowerCase()} in ${field.unit}?` } : {}),
+        : key === "lengthCm"
+          ? "What belt length in cm or inches is stamped on the leather?"
+          : `Could you measure the ${field.label.toLowerCase()} in ${field.unit}?` } : {}),
     });
   }
   const status = checks.some((c) => c.status === "excluded") ? "excluded" :
     checks.some((c) => c.status === "near") ? "near" :
-    checks.length && checks.every((c) => c.status === "match") ? "match" : "unknown";
-  return { status, note: checks.map((c) => c.note).join(" ") || "Size is not confirmed for your brief.", checks };
+    checks.length && checks.every((c) => c.status === "match") ? "match" :
+    OPEN_SIZE_KINDS.has(item.kind) && !checks.length ? "match" : "unknown";
+  return {
+    status,
+    note: checks.map((c) => c.note).join(" ") ||
+      (OPEN_SIZE_KINDS.has(item.kind) ? "One-size or open-category item." : "Size is not confirmed for your brief."),
+    checks,
+  };
 }
 
 const LETTER_SIZE = /^(?:X{0,4}S|M|X{0,4}L)$/;
@@ -346,6 +451,26 @@ function checkListedSize(item, wanted) {
       return { status, note: uk.length > 1 ? "Seller gives conflicting UK shoe sizes." : `Seller lists UK ${uk[0]}.` };
     }
   }
+  if (item.kind === "belts") {
+    const field = measurementFields.lengthCm;
+    const expectedCm = wanted.map((value) => beltLengthFromText(value, field)).filter((value) => value !== null);
+    if (expectedCm.length) {
+      const actual = measured(item, "lengthCm", field);
+      if (actual !== null) {
+        const match = expectedCm.some((cm) => Math.abs(actual - cm) <= 1.5);
+        return {
+          status: match ? "match" : "excluded",
+          note: match ? `Belt length matches (${actual} cm). Check the leather stamp photo.` :
+            `Belt length appears to be ${actual} cm, outside your requested size.`,
+        };
+      }
+      return {
+        status: "unknown",
+        note: "Belt length is not confirmed. Ask for the stamped size.",
+        question: "What belt length in cm or inches is stamped on the leather?",
+      };
+    }
+  }
   const text = [norm(item.description), norm(item.title)];
   const size = String(item.size || "").trim();
   const listed = [sizeToken(size), ...size.split(/[^A-Z0-9.]+/i).map(sizeToken)].filter(Boolean);
@@ -375,8 +500,8 @@ function checkListedSize(item, wanted) {
 }
 
 const FASTENER = "(?:zip(?:per)?s?|buttons?|press[ -]studs?|poppers?|hanging (?:hooks?|loops?))";
-const DAMAGE_WORD = "(?:holes?|stains?|staining|rips?|tears?|damage[d]?|fray(?:ed|ing)?|discolou?r(?:ation|ed|ing)|yellowing|bobbl(?:es?|ing)|pilling|fad(?:ed|ing))";
-const NEGATED_ISSUE = `(?:${DAMAGE_WORD}|marks?|wear|flaws?|(?:missing|broken|lost)\\s+${FASTENER}|${FASTENER}\\s+(?:missing|broken|lost))`;
+const DAMAGE_WORD = "(?:holes?|stains?|staining|rips?|tears?|damage[d]?|fray(?:ed|ing)?|discolou?r(?:ation|ed|ing)|yellowing|bobbl(?:es?|ing)|pilling|fad(?:ed|ing)|scuff(?:ed|ing|s)?|crack(?:ed|ing|s)?|peel(?:ed|ing)?|rubbed\\s+off)";
+const NEGATED_ISSUE = `(?:${DAMAGE_WORD}|marks?|wear(?:\\s+marks?)?|flaws?|(?:missing|broken|lost)\\s+${FASTENER}|${FASTENER}\\s+(?:missing|broken|lost))`;
 const NEGATED_LIST = new RegExp(
   `\\b(?:no|without|free (?:of|from))\\s+(?:signs? of\\s+)?(?:(?:any|obvious|visible|noticeable|major|grubby)\\s+){0,3}${NEGATED_ISSUE}\\b` +
   `(?:\\s*(?:,|\\bor\\b|\\band\\b)\\s*(?:(?:visible|noticeable|major|grubby)\\s+)?${NEGATED_ISSUE}\\b)*`,
@@ -434,6 +559,39 @@ function styleRequirements(item, p) {
   };
 }
 
+const PACKAGING_ONLY = /\b(?:empty\s+)?(?:packaging|gift\s*box(?:es)?|shoe\s*box(?:es)?|dust\s*bags?|hangers?|carrier\s*bags?|shopping\s*bags?)\b/i;
+const KNOCKOFF_WORD = /\b(?:dupe|replica|counterfeit|fake|knock[ -]?off)\b/i;
+
+export function isKnockoffOrPackaging(item, p) {
+  const title = norm(item.title);
+  const brand = norm(item.brand);
+  const briefText = norm(`${p.brief || ""} ${Object.values(p.styleByKind ?? {}).map((s) => s?.search || "").join(" ")}`);
+  if (PACKAGING_ONLY.test(title) && !PACKAGING_ONLY.test(briefText)) return true;
+  if (KNOCKOFF_WORD.test(title) || KNOCKOFF_WORD.test(brand)) return true;
+  for (const raw of p.brands ?? []) {
+    const b = norm(raw);
+    if (!b) continue;
+    const escaped = b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "[\\s-]+");
+    if (
+      new RegExp(`\\b${escaped}[\\s-]+(?:style|inspired|look|type|like)\\b`, "i").test(title) ||
+      new RegExp(`\\b${escaped}[\\s-]+(?:style|inspired|look|type|like)\\b`, "i").test(brand) ||
+      new RegExp(`\\b(?:style|like|similar\\s+to|inspired\\s+by)[\\s-]+${escaped}\\b`, "i").test(title) ||
+      new RegExp(`\\b([a-z]{3,})\\s*\\/\\s*${escaped}\\b`, "i").test(title)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function conditionScore(condition) {
+  const label = norm(condition);
+  if (Object.hasOwn(CONDITION_RANK, label)) return CONDITION_RANK[label];
+  if (/^new\s+with\s+tags/.test(label)) return 4;
+  if (/^new\s+without\s+tags|^new(?:condition)?$/.test(label)) return 3;
+  return null;
+}
+
 export function eligible(item, p, { preview = false } = {}) {
   if (
     !Number.isFinite(item.price) ||
@@ -448,6 +606,7 @@ export function eligible(item, p, { preview = false } = {}) {
     !kindMatches(item, item.kind)
   )
     return false;
+  if (isKnockoffOrPackaging(item, p)) return false;
   const brand = norm(item.brand);
   if (p.brands.length && !p.brands.some((b) => brand.includes(norm(b))))
     return false;
@@ -455,6 +614,16 @@ export function eligible(item, p, { preview = false } = {}) {
     /u\.?s\.?\s*polo|uspa/.test(norm(`${item.brand} ${item.title}`)) &&
     p.brands.some((b) => /ralph/i.test(b))
   )
+    return false;
+  if (p.minCondition) {
+    const itemRank = conditionScore(item.listedCondition ?? item.condition);
+    const minRank = CONDITION_RANK[p.minCondition] ?? 1;
+    if (itemRank !== null && itemRank < minRank) return false;
+  }
+  const minStars = p.minSellerStars ?? 4.0;
+  if (minStars > 0 && Number.isFinite(item.sellerStars) && Number(item.sellerReviews) >= 5 && item.sellerStars < minStars)
+    return false;
+  if ((p.minSellerReviews ?? 0) > 0 && Number.isFinite(item.sellerReviews) && item.sellerReviews < p.minSellerReviews)
     return false;
   if (p.clean && disclosedDefects(`${item.title} ${item.description || ""}`))
     return false;
@@ -474,9 +643,9 @@ function median(a) {
 }
 function listingKey(item) {
   const id = typeof item.url === "string"
-    ? item.url.match(/^https:\/\/www\.vinted\.co\.uk\/items\/(\d+)(?:[-/?#]|$)/)?.[1]
+    ? item.url.match(/^https:\/\/www\.vinted\.[a-z.]+\/items\/(\d+)(?:[-/?#]|$)/)?.[1]
     : null;
-  return id ? `vinted:${id}` : null;
+  return id ? `vinted:${item.country ?? "uk"}:${id}` : null;
 }
 
 function sellerKey(item) {
@@ -509,12 +678,17 @@ function comparableKey(item) {
   if (!brand || !condition) return null;
   const title = norm(item.title);
   const style = title.match(
-    /\b(?:oxford|flannel|cardigan|waistcoat|waxed|quilted|blazer|parka|jeans|chinos|loafers|boots|trainers)\b/,
+    /\b(?:oxford|flannel|cardigan|waistcoat|waxed|quilted|blazer|parka|jeans|chinos|loafers|boots|trainers|polo|plaited|woven|skinny)\b/,
   )?.[0] || "general";
-  const fibres = unique(title.match(/\b(?:cashmere|merino|lambswool|wool|cotton|linen|silk|polyester)\b/g) || []);
+  const fibres = unique(title.match(/\b(?:cashmere|merino|lambswool|wool|cotton|linen|silk|polyester|leather|suede)\b/g) || []);
   const specificWool = fibres.includes("merino") || fibres.includes("lambswool");
   const materials = specificWool ? fibres.filter((fibre) => fibre !== "wool") : fibres;
   return JSON.stringify([item.kind, brand, condition, style, materials.sort()]);
+}
+
+function fitAllowsPriceComparison(fit, profile) {
+  return fit.status === "match" ||
+    (profile.strictFit === false && fit.status === "unknown" && fit.checks?.length === 0);
 }
 
 function comparisonGroups(items, p) {
@@ -522,8 +696,8 @@ function comparisonGroups(items, p) {
   const seen = new Set();
   for (const item of items) {
     if (!item.sellerId || !eligible(item, p) ||
-        assessFit(item, p).status !== "match" ||
         disclosedDefects(`${item.title} ${item.description || ""}`)) continue;
+    if (!fitAllowsPriceComparison(assessFit(item, p), p)) continue;
     const key = comparableKey(item);
     if (!key || !isNewListing(seen, item)) continue;
     if (!groups.has(key)) groups.set(key, new Map());
@@ -600,11 +774,11 @@ export function rankItems(items, p, { comparables = items, source = "supplied_li
   const keywords = unique(norm(p.brief).match(
     /\b(?:navy|blue|white|grey|gray|green|black|pink|wool|cotton|merino|cashmere|oxford|classic|regular|slim|quilted|waxed|logo)\b/g,
   ) || []);
-  const wearAllowance = { new: 0, "very good": 0, good: 200, satisfactory: 500 };
+  const wearAllowance = { new: -100, "very good": 0, good: 250, satisfactory: 600 };
   return pool
     .map((item) => {
       const fit = assessFit(item, p);
-      const deal = fit.status === "match" && !disclosedDefects(`${item.title} ${item.description || ""}`)
+      const deal = fitAllowsPriceComparison(fit, p) && !disclosedDefects(`${item.title} ${item.description || ""}`)
         ? comparePrice(item, groups, source)
         : null;
       const reasons = [fit.status === "match" ? "Listed size matches your brief" : "Size needs checking"];
@@ -616,18 +790,30 @@ export function rankItems(items, p, { comparables = items, source = "supplied_li
         );
       if (item.sellerReviews >= 20 && item.sellerStars >= 4.8)
         reasons.push("Strong seller feedback");
+      else if (Number.isFinite(item.sellerReviews) && item.sellerReviews > 0 && item.sellerReviews < 5)
+        reasons.push(`New seller (${item.sellerReviews} review${item.sellerReviews === 1 ? "" : "s"}); check photos carefully`);
+      if (Number.isFinite(item.favouriteCount) && item.favouriteCount >= 5)
+        reasons.push(`${item.favouriteCount} favourites on Vinted`);
+      if (item.vision?.status === "passed" && item.vision.styleSummary)
+        reasons.push(`Photos verified: ${item.vision.styleSummary}`);
+      else if (item.vision?.status === "flagged" && item.vision.visibleDefects?.length)
+        reasons.push(`Photo note: ${item.vision.visibleDefects[0]}`);
       const scopedStyle = p.styleByKind?.[item.kind];
       const styleEvidence = listingStyleEvidence(item, scopedStyle
         ? unique([...scopedStyle.prefer, ...(scopedStyle.require ?? [])]) : keywords);
       if (styleEvidence.length)
         reasons.push(`Listing mentions ${styleEvidence.map((entry) => entry.excerpt).join(", ")}`);
       const discountCredit = deal
-        ? pence(Math.max(0, Math.min(8, deal.belowMedian / 4, deal.medianWithFees * 0.1)))
+        ? pence(Math.max(0, Math.min(10, deal.belowMedian / 3, deal.medianWithFees * 0.15)))
         : 0;
+      const demandCredit = Number.isFinite(item.favouriteCount) && item.favouriteCount >= 5
+        ? Math.min(120, Math.floor(item.favouriteCount / 5) * 40)
+        : 0;
+      const sellerBonus = item.sellerReviews >= 20 && item.sellerStars >= 4.8 ? 100 : 0;
       const taste = personal?.score(item);
       if (taste?.cutUnconfirmed) reasons.push("Cut is unspecified. Ask the seller to confirm it.");
       const adjustment = (wearAllowance[conditionTier(item.condition)] ?? 100) -
-        Math.min(400, styleEvidence.length * 200) - (p.logos && logo ? 200 : 0) - discountCredit +
+        Math.min(400, styleEvidence.length * 200) - (p.logos && logo ? 200 : 0) - discountCredit - demandCredit - sellerBonus +
         (taste?.adjustment ?? 0);
       return { ...item, fit, reasons, ...listingPriceNotes(item, p), benchmark: deal?.medianItemPrice ?? null, deal, styleEvidence,
         ...(taste?.evidence.length ? { tasteEvidence: taste.evidence } : {}), adjustment };

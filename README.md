@@ -91,6 +91,14 @@ npm run scout -- search examples/profile.json
 
 # Check specific listing links
 npm run scout -- import examples/profile.json https://www.vinted.co.uk/items/ITEM_ID
+
+# Inspect listings visually (downloads gallery photos + builds contact sheet & HTML report)
+npm run scout -- inspect https://www.vinted.co.uk/items/ITEM_ID --vision
+
+# Persistent watchlist & drop sniper (poll newest_first, track sold-price comps & alert on drops)
+npm run watch -- add pampeano-belts examples/profile.json --max-alert-price 42
+npm run watch -- poll pampeano-belts
+npm run watch -- run pampeano-belts --interval 300
 ```
 
 Add `--json` for structured output. Use `npm run --silent scout -- … --json` or call `node scripts/scout.mjs` directly if you need stdout to contain only JSON.
@@ -121,7 +129,7 @@ const response = await fetch('http://127.0.0.1:4317/api/demo', {
 console.log(await response.json());
 ```
 
-The response includes candidate items, fit notes, the suggested basket, seller groups, estimated costs and any missing quantities. See the [sample brief](examples/profile.json) and [listing input](examples/listings.json) for the field format. Supported clothing types are `shirts`, `jumpers`, `gilets`, `jackets`, `trousers` and `shoes`. Enter garment sizes separated by commas. For shirts, you can also enter a collar measurement in centimetres. `delivery` is the postage allowance per seller.
+The response includes candidate items, fit notes, the suggested basket, seller groups, estimated costs and any missing quantities. See the [sample brief](examples/profile.json) and [listing input](examples/listings.json) for the field format. Supported item types are `shirts`, `jumpers`, `gilets`, `jackets`, `trousers`, `shoes`, `belts`, `shorts`, `bags`, `scarves`, `watches`, `accessories` and open-world `items`. Optional profile filters include `countries` (e.g. `["uk", "es", "fr"]`), `colors`, `minCondition` (`good`, `very_good`, `new_without_tags`, `new_with_tags`), `minSellerStars` (default `4.0` for sellers with 5+ reviews) and `minSellerReviews`. Enter garment sizes separated by commas. For shirts, you can also enter a collar measurement in centimetres. `delivery` is the postage allowance per seller.
 
 Scout compares the listings it sees. It uses Vinted UK collar labels, where 16.5 in is listed as 41 cm, and checks the seller's wording for conflicting sizing and disclosed defects. Check photos for label size, wear and authenticity. The estimate includes listed fees when available, a fee estimate otherwise and one delivery allowance per seller. Confirm the bundle and final total at checkout.
 
@@ -184,7 +192,7 @@ Run `node scripts/feed.mjs watch work/feed-state.json` to poll the authorised HT
 
 ## Hosted search API
 
-Run `node scripts/dev.mjs --hosted` or build the included Dockerfile. Set `SCOUT_FEED_FILE` for a synced feed or `SCOUT_HOSTED_LIVE=1` to use Scout's existing UK catalogue search. If you configure a feed, Scout uses it and reports a stale or unavailable feed as an error. Expose the service over HTTPS. `PORT` defaults to 4317. Set `SCOUT_SEARCH_TOKEN` for bearer authentication when sharing privately. `GET /v1/health` checks the process and `POST /v1/search` accepts the same brief as the local search API, with optional `"depth":"deep"`. The service is read-only.
+Run `node scripts/dev.mjs --hosted` or build the included Dockerfile. Set `SCOUT_FEED_FILE` for a synced feed or `SCOUT_HOSTED_LIVE=1` to use Scout's existing UK catalogue search. Optional hosted environment variables: `GEMINI_API_KEY` (or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) plus `SCOUT_VISION=1` for automatic finalist photo triage; `SCOUT_WATCH_INTERVAL_SECONDS=300` with `SCOUT_TELEGRAM_BOT_TOKEN` + `SCOUT_TELEGRAM_CHAT_ID` (or `SCOUT_WEBHOOK_URL`) for 24/7 background watchlist alerts (`GET /v1/watches`). If you configure a feed, Scout uses it and reports a stale or unavailable feed as an error. Expose the service over HTTPS. `PORT` defaults to 4317. Set `SCOUT_SEARCH_TOKEN` for bearer authentication when sharing privately. `GET /v1/health` checks the process and `POST /v1/search` accepts the same brief as the local search API, with optional `"depth":"deep"`. The service is read-only.
 
 Once you have a hosted URL, paste this into an agent chat with HTTP or terminal access. The `/start` route gives the agent the search instructions and request format.
 

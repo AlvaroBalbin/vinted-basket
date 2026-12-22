@@ -12,6 +12,7 @@
   "scripts": {
     "start": "node scripts/dev.mjs",
     "scout": "node scripts/scout.mjs",
+    "watch": "node scripts/watch.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

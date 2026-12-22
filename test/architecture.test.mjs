@@ -80,6 +80,7 @@ test("seller trouser dimensions, UK shoe sizing and measured jacket near matches
     fitByKind: { trousers: { waistIn: 34, inseamIn: 30 } } });
   const pair = { kind: "trousers", title: "Chinos W34 L30", size: "W34" };
   assert.equal(assessFit(pair, trousers).status, "match");
+  assert.equal(assessFit({ ...pair, title: "Chinos W34, L30" }, trousers).status, "match");
   assert.equal(assessFit({ ...pair, description: 'Inside Leg Length - 32"' }, trousers).status, "excluded");
   assert.equal(assessFit({ ...pair, title: "Chinos", description: "34’’ waist and 30’’ length" }, trousers).status, "match");
   const shoes = validateProfile({ wants: { shoes: 1 }, sizes: "UK 9", budget: 80 });
@@ -219,4 +220,45 @@ test("benchmark replays the same brief with and without seller additions", () =>
   assert.equal(result.withWardrobes.filled, 2);
   assert.equal(result.withWardrobes.parcels, 1);
   assert.equal(result.savingsAtEqualCoverage, 4);
+});
+
+test("belts match lengthCm and Vinted dual sizes, exclude non-belt items and skip clothing category filters", async () => {
+  const byLength = validateProfile({
+    wants: { belts: 1 },
+    brands: "Pampeano",
+    department: "men",
+    fitByKind: { belts: { lengthCm: [85, 95] } },
+    budget: 70,
+  });
+  assert.equal(assessFit({ kind: "belts", title: "Pampeano leather belt", size: "36 in | 90 cm" }, byLength).status, "match");
+  assert.equal(assessFit({ kind: "belts", title: "Pampeano polo belt", size: "34 inches" }, byLength).status, "match");
+  assert.equal(assessFit({ kind: "belts", title: "Pampeano belt", size: "40 in | 100 cm" }, byLength).status, "excluded");
+  assert.equal(assessFit({ kind: "belts", title: "Pampeano belt", size: "Adjustable", description: "Width 3.5 cm." }, byLength).status, "unknown");
+  assert.equal(assessFit({ kind: "belts", title: "Pampeano belt", size: "Adjustable", description: "Size 90cm, total length 106cm." }, byLength).status, "match");
+  assert.equal(assessFit({ kind: "belts", title: "Ladies Pampeano belt", size: "36 in | 90 cm" }, byLength).status, "excluded");
+  assert.equal(assessFit({ kind: "belts", title: "Pampeano belt", size: "36 inches", description: "For a petite person size 8/10" }, byLength).status, "excluded");
+
+  const bySize = validateProfile({ wants: { belts: 1 }, sizes: "90 cm, 34 in", budget: 70 });
+  assert.equal(assessFit({ kind: "belts", title: "Pampeano belt", size: "36 in | 90 cm" }, bySize).status, "match");
+  assert.equal(assessFit({ kind: "belts", title: "Pampeano belt", size: "34 inches" }, bySize).status, "match");
+  assert.equal(assessFit({ kind: "belts", title: "Pampeano belt", size: "40 in | 100 cm" }, bySize).status, "excluded");
+
+  const result = makeResult([
+    { id: "belt-ok", kind: "belts", brand: "Pampeano", title: "Pampeano polo belt", size: "36 in | 90 cm", price: 35, fee: 2.45, currency: "GBP", condition: "Very good" },
+    { id: "dog-collar", kind: "belts", brand: "Pampeano", title: "Pampeano dog collar belt style", size: "36 in | 90 cm", price: 15, fee: 1, currency: "GBP", condition: "Very good" },
+    { id: "belt-bag", kind: "belts", brand: "Pampeano", title: "Pampeano leather belt bag", size: "36 in | 90 cm", price: 20, fee: 1, currency: "GBP", condition: "Very good" },
+  ], byLength);
+  assert.deepEqual(result.basket.items.map(({ id }) => id), ["belt-ok"]);
+
+  const paths = [];
+  const client = {
+    pageGet: async (_country, path) => {
+      paths.push(path);
+      return { items: [], pagination: {} };
+    },
+  };
+  await discover(byLength, { client, extraSearches: false });
+  assert.equal(paths.length, 1);
+  assert.equal(new URL(paths[0], "https://www.vinted.co.uk").searchParams.get("catalog[]"), null);
+  assert.equal(new URL(paths[0], "https://www.vinted.co.uk").searchParams.get("search_text"), "Pampeano belt");
 });
