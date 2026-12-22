@@ -2,6 +2,16 @@
 import { searchItems, getSeller, getSellerItems } from "../vendor/vinted-client/endpoints.js";
 import { SORT_VALUE } from "../vendor/vinted-client/types.js";
 import { assessFit, collarSearchInches, conditionTier, eligible, InputError, planBasket, rankItems } from "./engine.js";
+import {
+  ALLOWED_ORIGINS,
+  catalogCategoryId,
+  conditionFiltersFor,
+  convertToGbp,
+  countryFromOrigin,
+  getMarketplace,
+  resolveBrandId,
+  resolveColorIds,
+} from "./vinted-filters.js";
 
 export class ProviderError extends Error {
   constructor(message) {
@@ -10,42 +20,47 @@ export class ProviderError extends Error {
   }
 }
 const ORIGIN = "https://www.vinted.co.uk";
-const REQUEST_LIMIT = 32;
-const DETAIL_CHECK_LIMIT = 16;
-const SELLER_CHECK_LIMIT = 9;
+const REQUEST_LIMIT = 48;
+const DETAIL_CHECK_LIMIT = 20;
+const SELLER_CHECK_LIMIT = 14;
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 export class PublicVintedTransport {
-  constructor({ fetcher = fetch, delay = 2200, timeout = 12000 } = {}) {
+  constructor({ fetcher = fetch, delay = 1800, timeout = 12000, requestLimit = REQUEST_LIMIT } = {}) {
     this.fetcher = fetcher;
     this.delay = delay;
     this.timeout = timeout;
-    this.cookie = "";
+    this.requestLimit = requestLimit;
+    this.cookies = new Map();
     this.next = 0;
-    this.ready = false;
     this.blocked = false;
     this.calls = 0;
   }
-  async request(path, accept = "text/html", redirects = 0) {
+  async request(path, accept = "text/html", redirects = 0, country = "uk") {
     if (this.blocked)
       throw new ProviderError(
         "Vinted has blocked this connection. Live search has stopped. Try again later or use listing import.",
       );
-    if (++this.calls > REQUEST_LIMIT)
+    if (++this.calls > this.requestLimit)
       throw new ProviderError(
         "This search reached its request limit. Try a narrower brief.",
       );
-    const url = new URL(path, ORIGIN);
-    if (url.origin !== ORIGIN)
-      throw new ProviderError("Only UK Vinted listings are supported.");
+    const market = getMarketplace(country);
+    if (!market)
+      throw new ProviderError(`Unsupported Vinted marketplace: ${country}.`);
+    const url = new URL(path, market.origin);
+    if (!ALLOWED_ORIGINS.has(url.origin))
+      throw new ProviderError("Only supported Vinted marketplace URLs are allowed.");
+    const targetCountry = countryFromOrigin(url.origin) ?? country;
     await pause(Math.max(0, this.next - Date.now()));
     this.next = Date.now() + this.delay;
+    const cookie = this.cookies.get(targetCountry) ?? "";
     let response;
     try {
       response = await this.fetcher(url.href, {
         headers: {
           Accept: accept,
-          "Accept-Language": "en-GB,en;q=0.9",
-          ...(this.cookie ? { Cookie: this.cookie } : {}),
+          "Accept-Language": targetCountry === "uk" ? "en-GB,en;q=0.9" : `${targetCountry},en;q=0.8`,
+          ...(cookie ? { Cookie: cookie } : {}),
         },
         signal: AbortSignal.timeout(this.timeout),
         redirect: "manual",
@@ -71,14 +86,14 @@ export class PublicVintedTransport {
       const originalItem = url.pathname.match(/^\/items\/(\d+)(?:-|$)/)?.[1];
       const targetItem = target.pathname.match(/^\/items\/(\d+)(?:-|$)/)?.[1];
       if (
-        target.origin !== ORIGIN ||
+        target.origin !== url.origin ||
         target.username ||
         target.password ||
         !originalItem ||
         targetItem !== originalItem
       )
         throw new ProviderError("Vinted redirected this request unexpectedly.");
-      return this.request(target.href, accept, redirects + 1);
+      return this.request(target.href, accept, redirects + 1, targetCountry);
     }
     if (!response.ok) {
       await response.body?.cancel();
@@ -88,24 +103,22 @@ export class PublicVintedTransport {
     }
     return response;
   }
-  async bootstrap() {
-    if (this.ready) return;
-    const r = await this.request("/catalog");
+  async bootstrap(country = "uk") {
+    if (this.cookies.has(country)) return;
+    const r = await this.request("/catalog", "text/html", 0, country);
     const cookies = r.headers.getSetCookie?.() || [];
-    this.cookie = cookies
+    const header = cookies
       .map((s) => s.split(";")[0])
       .filter((s) => s.slice(s.indexOf("=") + 1))
       .join("; ");
     await r.body?.cancel();
-    this.ready = true;
+    this.cookies.set(country, header);
   }
   async pageGet(country, path, parse) {
-    if (country !== "uk")
-      throw new ProviderError(
-        "Only the UK marketplace is supported in this beta.",
-      );
-    await this.bootstrap();
-    const r = await this.request(path);
+    if (!getMarketplace(country))
+      throw new ProviderError(`Unsupported Vinted marketplace: ${country}.`);
+    await this.bootstrap(country);
+    const r = await this.request(path, "text/html", 0, country);
     const text = await r.text();
     if (/captcha-delivery|cf-chl-|verify you are human/i.test(text)) {
       this.blocked = true;
@@ -116,47 +129,67 @@ export class PublicVintedTransport {
     return parse(text);
   }
   async apiGet(country, path) {
-    await this.bootstrap();
-    return (await this.request(path, "application/json")).json();
+    if (!getMarketplace(country))
+      throw new ProviderError(`Unsupported Vinted marketplace: ${country}.`);
+    await this.bootstrap(country);
+    return (await this.request(path, "application/json", 0, country)).json();
   }
   async fetchHtml(url) {
-    const r = await this.request(url);
+    const parsed = new URL(url);
+    const country = countryFromOrigin(parsed.origin) ?? "uk";
+    const r = await this.request(url, "text/html", 0, country);
     return { status: r.status, body: await r.text() };
   }
 }
 
-export function parseListingUrl(value) {
+export function parseListingUrl(value, { allowAllCountries = false } = {}) {
   let u;
   try {
     u = new URL(value);
   } catch {
-    throw new InputError("Paste a full Vinted UK listing link.");
+    throw new InputError("Paste a full Vinted listing link.");
   }
   const m = u.pathname.match(/^\/items\/(\d+)(?:-[^/]*)?\/?$/);
+  const country = countryFromOrigin(u.origin);
+  const validHost = allowAllCountries
+    ? Boolean(country && getMarketplace(country))
+    : u.hostname === "www.vinted.co.uk";
   if (
     u.protocol !== "https:" ||
-    u.hostname !== "www.vinted.co.uk" ||
+    !validHost ||
     u.port ||
     u.username ||
     u.password ||
     !m
   )
-    throw new InputError("Use a https://www.vinted.co.uk/items/ listing link.");
-  return { id: Number(m[1]), url: `${ORIGIN}${u.pathname.replace(/\/$/, "")}` };
+    throw new InputError(
+      allowAllCountries
+        ? "Use a supported https://www.vinted.*/items/ listing link."
+        : "Use a https://www.vinted.co.uk/items/ listing link.",
+    );
+  return { id: Number(m[1]), url: `${u.origin}${u.pathname.replace(/\/$/, "")}`, country: country ?? "uk" };
 }
 
-function clean(item, kind) {
+function clean(item, kind, country = "uk") {
+  const allowAllCountries = country !== "uk";
+  const parsed = parseListingUrl(item.url, { allowAllCountries });
+  const rawPrice = Number(item.price);
+  const rawCurrency = String(item.currency || getMarketplace(country)?.currency || "GBP").toUpperCase();
+  const price = rawCurrency === "GBP" ? rawPrice : convertToGbp(rawPrice, rawCurrency);
   return {
     id: String(item.id),
     title: String(item.title).slice(0, 180),
     brand: String(item.brand || ""),
     kind,
-    price: Number(item.price),
-    currency: item.currency,
+    price,
+    currency: "GBP",
+    ...(rawCurrency !== "GBP" ? { originalPrice: rawPrice, originalCurrency: rawCurrency } : {}),
+    ...(parsed.country !== "uk" ? { country: parsed.country } : {}),
     size: String(item.size || ""),
     description: String(item.description || "").slice(0, 3000),
-    url: parseListingUrl(item.url).url,
+    url: parsed.url,
     photoUrl: validImage(item.photoUrl || item.photos?.[0]),
+    favouriteCount: typeof item.favouriteCount === "number" ? item.favouriteCount : null,
     sellerId: item.seller?.id ? String(item.seller.id) : null,
     sellerName: item.seller?.username || "",
     condition: String(item.condition || "Not specified"),
@@ -205,10 +238,20 @@ function publicDetail(html) {
   if (Array.isArray(ld)) ld = ld.find((x) => x["@type"] === "Product");
   if (!ld || ld["@type"] !== "Product")
     throw new ProviderError("This page is not a readable listing.");
-  const price = Number(ld.offers?.price),
-    included = html.match(/aria-label="£([\d.,]+) includes Vinted fee"/)?.[1];
-  const fee = included
-    ? Math.round((Number(included.replace(/,/g, "")) - price) * 100) / 100
+  const rawPrice = Number(ld.offers?.price);
+  const rawCurrency = String(ld.offers?.priceCurrency || "GBP").toUpperCase();
+  const includedMatch =
+    html.match(/aria-label="[£€$]\s*([\d.,]+)\s*(?:includes Vinted fee|Buyer Protection|incl)/i) ??
+    html.match(/aria-label="([\d.,]+)\s*[£€$]\s*(?:incl|compris|protección|frais|Buyer)/i);
+  const includedNum = includedMatch?.[1]
+    ? Number(includedMatch[1].replace(/\.(?=\d{3}\b)/g, "").replace(",", "."))
+    : null;
+  const rawFee = Number.isFinite(includedNum)
+    ? Math.round((includedNum - rawPrice) * 100) / 100
+    : null;
+  const price = rawCurrency === "GBP" ? rawPrice : convertToGbp(rawPrice, rawCurrency);
+  const fee = rawFee !== null && Number.isFinite(rawFee) && rawFee >= 0
+    ? (rawCurrency === "GBP" ? rawFee : convertToGbp(rawFee, rawCurrency))
     : null;
   const size = html
     .match(/itemprop="size"[^>]*>\s*<span[^>]*>\s*([^<]{1,70})</i)?.[1]
@@ -217,16 +260,18 @@ function publicDetail(html) {
   return {
     ld,
     price,
-    fee: Number.isFinite(fee) && fee >= 0 ? fee : null,
+    rawPrice,
+    rawCurrency,
+    fee,
     size,
     listedCondition: conditionTier(grade) ? grade : null,
   };
 }
 
-export async function readListing(client, reference, kind) {
-  const { id, url } = parseListingUrl(reference);
+export async function readListing(client, reference, kind, { allowAllCountries = false } = {}) {
+  const { id, url, country } = parseListingUrl(reference, { allowAllCountries });
   const { body } = await client.fetchHtml(url);
-  const { ld, price, fee, size, listedCondition } = publicDetail(body);
+  const { ld, price, rawPrice, rawCurrency, fee, size, listedCondition } = publicDetail(body);
   const gallery = listingGallery(body, ld.image);
   const sellerId = body.match(/href="\/member\/(\d+)/)?.[1];
   return {
@@ -235,7 +280,9 @@ export async function readListing(client, reference, kind) {
     brand: String(ld.brand?.name || ""),
     kind,
     price,
-    currency: ld.offers?.priceCurrency,
+    currency: "GBP",
+    ...(rawCurrency !== "GBP" ? { originalPrice: rawPrice, originalCurrency: rawCurrency } : {}),
+    ...(country !== "uk" ? { country } : {}),
     size: size || "",
     description: String(ld.description || "").slice(0, 3000),
     url,
@@ -255,70 +302,117 @@ export async function readListing(client, reference, kind) {
 export async function discover(
   profile,
   { client = new PublicVintedTransport(), onProgress = () => {}, expandWardrobes = true,
-    extraSearches = true, onSnapshot, preview = false, deep = false, excludeIds = new Set(), seedBasket = [], personal } = {},
+    extraSearches = true, onSnapshot, preview = false, deep = false, excludeIds = new Set(),
+    seedBasket = [], personal, resolveFilters } = {},
 ) {
   const items = [],
     warnings = [],
     seen = new Set();
   let queryCount = 0;
+  const countries = profile.countries?.length ? profile.countries : ["uk"];
+  const useNative = resolveFilters ?? (client instanceof PublicVintedTransport);
   const brands = profile.brands.length ? profile.brands : [""];
   const searches = [];
-  for (const want of profile.wants) {
-    for (const brand of brands) {
-      const kind =
-        want.kind === "trousers" || want.kind === "shoes"
-          ? want.kind
-          : want.kind.replace(/s$/, "");
-      const collarCm = profile.fitByKind[want.kind].collarCm;
-      const collar = collarCm === null ? "" : String(collarSearchInches(collarCm));
-      const query = [brand, kind, collar].filter(Boolean).join(" ");
-      const fit = profile.fitByKind[want.kind];
-      const style = profile.styleByKind?.[want.kind]?.search;
-      const shoeSize = fit.sizes.find((size) => /^UK\s*\d/.test(size)) ??
-        fit.sizes.find((size) => /^\d{1,2}(?:\.5)?$/.test(size) && Number(size) <= 20);
-      const trouserSize = fit.waistIn && fit.inseamIn &&
-        fit.waistIn[0] === fit.waistIn[1] && fit.inseamIn[0] === fit.inseamIn[1]
-        ? `W${fit.waistIn[0]} L${fit.inseamIn[0]}` : "";
-      const targeted = want.kind === "shoes" && style
-        ? [brand, style, shoeSize].filter(Boolean).join(" ")
-        : want.kind === "trousers" && trouserSize
-          ? [brand, style || kind, trouserSize].filter(Boolean).join(" ") : null;
-      searches.push({ want, query, targeted, brand, collar, fits: 0 });
+  for (const country of countries) {
+    let colorIds = [];
+    if (useNative && profile.colors?.length) {
+      colorIds = await resolveColorIds(client, profile.colors, country);
+    }
+    const brandIdMap = new Map();
+    if (useNative && profile.brands.length) {
+      for (const b of profile.brands) {
+        const bid = await resolveBrandId(client, b, country);
+        if (bid) brandIdMap.set(b, bid);
+      }
+    }
+    for (const want of profile.wants) {
+      for (const brand of brands) {
+        const isGenericKind = want.kind === "items" || want.kind === "accessories";
+        const kind =
+          want.kind === "trousers" || want.kind === "shoes" || want.kind === "shorts"
+            ? want.kind
+            : isGenericKind
+              ? ""
+              : want.kind.replace(/s$/, "");
+        const collarCm = profile.fitByKind[want.kind].collarCm;
+        const collar = collarCm === null ? "" : String(collarSearchInches(collarCm));
+        const fit = profile.fitByKind[want.kind];
+        const style = profile.styleByKind?.[want.kind]?.search;
+        const query = isGenericKind
+          ? [brand, style || profile.brief.slice(0, 48).trim()].filter(Boolean).join(" ")
+          : [brand, kind, collar].filter(Boolean).join(" ");
+        const shoeSize = fit.sizes.find((size) => /^UK\s*\d/.test(size)) ??
+          fit.sizes.find((size) => /^\d{1,2}(?:\.5)?$/.test(size) && Number(size) <= 20);
+        const trouserSize = fit.waistIn && fit.inseamIn &&
+          fit.waistIn[0] === fit.waistIn[1] && fit.inseamIn[0] === fit.inseamIn[1]
+          ? `W${fit.waistIn[0]} L${fit.inseamIn[0]}` : "";
+        const targeted = want.kind === "shoes" && style
+          ? [brand, style, shoeSize].filter(Boolean).join(" ")
+          : want.kind === "trousers" && trouserSize
+            ? [brand, style || kind, trouserSize].filter(Boolean).join(" ") : null;
+        searches.push({
+          country,
+          want,
+          query,
+          targeted,
+          brand,
+          brandId: brandIdMap.get(brand) ?? null,
+          colorIds,
+          collar,
+          fits: 0,
+        });
+      }
     }
   }
-  async function search(entry, order) {
-    const { want, query } = entry;
+  const requestCap = client.requestLimit ?? REQUEST_LIMIT;
+  async function search(entry, order, page = 1) {
+    const { want, query, country } = entry;
     queryCount++;
-    onProgress(query);
+    onProgress(`${country.toUpperCase()}: ${query}${page > 1 ? ` (p${page})` : ""}`);
+    const market = getMarketplace(country);
+    const localMax = profile.budget > profile.delivery
+      ? Math.ceil((profile.budget - profile.delivery) / (market?.toGbp ?? 1))
+      : undefined;
     try {
       const result = await searchItems(client, {
         query,
-        country: "uk",
-        categoryId:
-          want.kind === "shoes" ? undefined : profile.department === "men"
-            ? 2050
-            : profile.department === "women"
-              ? 1904
-              : undefined,
-        priceMax: profile.budget - profile.delivery,
-        condition: ["good", "very_good", "new_without_tags", "new_with_tags"],
+        country,
+        page,
+        categoryId: catalogCategoryId(want.kind, profile.department),
+        brandIds: entry.brandId ? [entry.brandId] : undefined,
+        colorIds: entry.colorIds?.length ? entry.colorIds : undefined,
+        priceMax: localMax,
+        condition: conditionFiltersFor(profile.minCondition),
         perPage: 96,
         sortBy: order,
       });
       for (const item of result.items) {
-        const key = `${want.kind}:${item.id}`;
+        const key = `${country}:${want.kind}:${item.id}`;
         if (seen.has(key)) continue;
-        const listing = clean(item, want.kind);
+        const listing = clean(item, want.kind, country);
         seen.add(key);
         items.push(listing);
         if (!excludeIds.has(listing.id) && eligible(listing, profile)) entry.fits++;
       }
+      return result;
     } catch (error) {
       if (client.blocked || !items.length) throw error;
       warnings.push(`${query}: ${error.message}`);
+      return null;
     }
   }
-  for (const entry of searches) await search(entry.targeted ? { ...entry, query: entry.targeted } : entry, "relevance");
+  for (const entry of searches) {
+    const primary = entry.targeted ? { ...entry, query: entry.targeted } : entry;
+    const firstPage = await search(primary, "relevance", 1);
+    const maxPages = deep ? 3 : 2;
+    if (firstPage && firstPage.items.length >= 90 && firstPage.totalCount > 96) {
+      for (let p = 2; p <= maxPages; p++) {
+        if ((client.calls ?? 0) >= Math.floor(requestCap * 0.45)) break;
+        const nextPage = await search(primary, "relevance", p);
+        if (!nextPage || nextPage.items.length < 90) break;
+      }
+    }
+  }
   if (extraSearches) {
     const gaps = [...searches].sort((a, b) => a.fits / a.want.qty - b.fits / b.want.qty);
     const styledKinds = new Set();
@@ -326,7 +420,7 @@ export async function discover(
     for (const entry of gaps) {
       const kind = entry.want.kind;
       const phrase = profile.styleByKind?.[kind]?.search;
-      if (!phrase || styledKinds.has(kind)) continue;
+      if (!phrase || styledKinds.has(kind) || kind === "items" || kind === "accessories") continue;
       styledKinds.add(kind);
       const query = entry.targeted
         ? entry.want.kind === "shoes" ? [entry.brand, phrase].filter(Boolean).join(" ") :
@@ -337,30 +431,50 @@ export async function discover(
           : `${entry.query} ${phrase}`;
       focused.push({ entry: { ...entry, query }, order: entry.want.kind === "trousers" ? "price_low_to_high" : "relevance" });
     }
-    const alternativeNames = { shirts: "button down shirt", jumpers: "knit sweater",
-      gilets: "body warmer", jackets: "coat", trousers: "chinos", shoes: "loafers" };
-    const variants = gaps.slice(0, 2).map((entry) => {
+    const alternativeNames = {
+      shirts: "button down shirt",
+      jumpers: "knit sweater",
+      gilets: "body warmer",
+      jackets: "coat",
+      trousers: "chinos",
+      shoes: "loafers",
+      belts: "leather belt",
+      shorts: "chino shorts",
+      bags: "leather bag",
+      scarves: "silk scarf",
+      watches: "dress watch",
+      accessories: "",
+      items: "",
+    };
+    const variants = gaps.slice(0, 2).flatMap((entry) => {
       const kind = entry.want.kind;
+      const alt = alternativeNames[kind];
+      if (!alt) return [];
       const style = profile.styleByKind?.[kind]?.search;
       const range = profile.fitByKind[kind].pitToPitCm;
       const terms = kind === "jackets" && range && style
         ? [style, "pit to pit", String(Math.round((range[0] + range[1]) / 2))]
-        : entry.targeted ? [entry.targeted.slice(entry.brand.length).trim(), alternativeNames[kind]]
-          : [alternativeNames[kind], entry.collar];
-      return { entry: { ...entry, query: [entry.brand, ...terms].filter(Boolean).join(" ") }, order: "relevance" };
+        : entry.targeted ? [entry.targeted.slice(entry.brand.length).trim(), alt]
+          : [alt, entry.collar];
+      return [{ entry: { ...entry, query: [entry.brand, ...terms].filter(Boolean).join(" ") }, order: "relevance" }];
     });
     const sorting = [SORT_VALUE.price_low_to_high, SORT_VALUE.newest_first]
       .map((order, index) => ({ entry: gaps[index % gaps.length], order }));
     const additional = (deep ? [...focused.slice(0, 2), ...variants, ...sorting] : [...focused, ...sorting])
       .slice(0, deep ? 5 : 2);
     for (const { entry, order } of additional) {
-      if ((client.calls ?? 0) >= (deep ? 13 : 11)) break;
+      if ((client.calls ?? 0) >= (deep ? 18 : 14)) break;
       await search(entry, order);
     }
   }
-  // Validate and enrich a bounded shortlist, prioritising size-compatible results.
+  // Validate and enrich a bounded shortlist using catalogue-wide deal spreads and quality signals.
   const relaxed = { ...profile, strictFit: false };
-  const ranked = rankItems(items.filter(item => !excludeIds.has(item.id)), relaxed, { preview: true, personal });
+  const ranked = rankItems(items.filter(item => !excludeIds.has(item.id)), relaxed, {
+    comparables: items,
+    source: "observed_catalogue",
+    preview: true,
+    personal,
+  });
   const countsBySeller = new Map();
   for (const item of ranked) {
     if (!item.sellerId || item.fit.status !== "match") continue;
@@ -389,7 +503,9 @@ export async function discover(
   const catalogueLimit = wardrobeEligible ? DETAIL_CHECK_LIMIT - 4 : DETAIL_CHECK_LIMIT;
   async function recheck(item, requiredSeller) {
     try {
-      const detail = await readListing(client, item.url, item.kind);
+      const detail = await readListing(client, item.url, item.kind, {
+        allowAllCountries: Boolean(item.country && item.country !== "uk"),
+      });
       if (requiredSeller && detail.sellerId && detail.sellerId !== requiredSeller) return null;
       return {
         ...item, ...detail,
@@ -404,7 +520,7 @@ export async function discover(
     }
   }
   function canCheckDetails(reserve = 0) {
-    return (client.calls ?? 0) < REQUEST_LIMIT - 8 - reserve;
+    return (client.calls ?? 0) < requestCap - 10 - reserve;
   }
   async function checkCatalogue(limit, reserve = 0) {
     while (refreshed.size < limit && canCheckDetails(reserve)) {
@@ -486,11 +602,13 @@ export async function discover(
   const sellers = new Map();
   for (const item of toVerify) {
     if (!item.sellerId) continue;
-    if (!sellers.has(item.sellerId)) {
-      if (sellers.size >= SELLER_CHECK_LIMIT || client.calls >= REQUEST_LIMIT) break;
+    const itemCountry = item.country ?? "uk";
+    const sellerKeyId = `${itemCountry}:${item.sellerId}`;
+    if (!sellers.has(sellerKeyId)) {
+      if (sellers.size >= SELLER_CHECK_LIMIT || client.calls >= requestCap) break;
       try {
-        const s = await getSeller(client, Number(item.sellerId), "uk");
-        sellers.set(item.sellerId, {
+        const s = await getSeller(client, Number(item.sellerId), itemCountry);
+        sellers.set(sellerKeyId, {
           name: s.username,
           country: s.countryCode,
           stars: s.feedbackReputation
@@ -500,14 +618,31 @@ export async function discover(
         });
       } catch (e) {
         if (client.blocked) throw e;
-        sellers.set(item.sellerId, null);
+        sellers.set(sellerKeyId, null);
       }
     }
   }
+  const minStars = profile.minSellerStars ?? 4.0;
+  const minReviews = profile.minSellerReviews ?? 0;
+  let droppedLowRating = 0;
   const checked = toVerify
-    .filter((i) => sellers.get(i.sellerId)?.country === "UK")
+    .filter((i) => {
+      const itemCountry = i.country ?? "uk";
+      const s = sellers.get(`${itemCountry}:${i.sellerId}`);
+      const allowed = getMarketplace(itemCountry)?.sellerCountries ?? new Set(["UK", "GB"]);
+      if (!s || !allowed.has(s.country)) return false;
+      if (minStars > 0 && Number.isFinite(s.stars) && Number(s.reviews) >= 5 && s.stars < minStars) {
+        droppedLowRating++;
+        return false;
+      }
+      if (minReviews > 0 && Number.isFinite(s.reviews) && s.reviews < minReviews) {
+        droppedLowRating++;
+        return false;
+      }
+      return true;
+    })
     .map((i) => {
-      const s = sellers.get(i.sellerId);
+      const s = sellers.get(`${i.country ?? "uk"}:${i.sellerId}`);
       return {
         ...i,
         sellerName: s.name,
@@ -515,8 +650,10 @@ export async function discover(
         sellerReviews: s.reviews,
       };
     });
-  if (checked.length < toVerify.length)
-    warnings.push("Listings with unverified UK seller location were left out.");
+  if (droppedLowRating > 0)
+    warnings.push(`${droppedLowRating} listing${droppedLowRating === 1 ? "" : "s"} filtered out by seller reputation gate.`);
+  if (checked.length + droppedLowRating < toVerify.length)
+    warnings.push("Listings with unverified seller location were left out.");
   const wardrobeIds = new Set(wardrobeListings.map((item) => item.id));
   const comparisonRows = new Map(items.map((item) => [item.id, item]));
   for (const [id, item] of refreshed) {
@@ -567,12 +704,15 @@ export async function importListings(
   const { kindMatches } = await import("./engine.js");
   const items = [];
   for (const link of [...new Set(links)]) {
-    const item = await readListing(client, link, "shirts");
+    const allowAllCountries = Boolean(profile.countries?.some((c) => c !== "uk"));
+    const item = await readListing(client, link, "shirts", { allowAllCountries });
+    const itemCountry = item.country ?? "uk";
     item.kind =
       profile.wants.find((w) => kindMatches(item, w.kind))?.kind || "other";
     if (item.sellerId) {
-      const s = await getSeller(client, Number(item.sellerId), "uk");
-      if (s.countryCode !== "UK") continue;
+      const s = await getSeller(client, Number(item.sellerId), itemCountry);
+      const allowed = getMarketplace(itemCountry)?.sellerCountries ?? new Set(["UK", "GB"]);
+      if (!allowed.has(s.countryCode)) continue;
       item.sellerName = s.username;
       item.sellerStars = s.feedbackReputation * 5;
       item.sellerReviews = s.feedbackCount;
@@ -665,8 +805,8 @@ export async function discoverReplacements(profile, {
     const query = [brand, garment, collar === null ? "" : collarSearchInches(collar), term].filter(Boolean).join(" ");
     try {
       const result = await searchItems(client, { query, country: "uk", priceMax: maxPrice,
-        categoryId: profile.department === "men" ? 2050 : profile.department === "women" ? 1904 : undefined,
-        condition: ["good", "very_good", "new_without_tags", "new_with_tags"],
+        categoryId: catalogCategoryId(kind, profile.department),
+        condition: conditionFiltersFor(profile.minCondition),
         perPage: 48, sortBy: term ? "relevance" : SORT_VALUE.price_low_to_high });
       meta.catalogueQueries++;
       meta.catalogueItemsSeen += result.items.length;

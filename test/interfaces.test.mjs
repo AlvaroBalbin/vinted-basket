@@ -83,8 +83,8 @@ test("MCP client discovers tools and ranks real-shaped input without marketplace
   await client.connect(transport);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(({ name }) => name).sort(),
-    ["check_listings", "demo_deals", "rank_listings", "search_deals"]);
-  assert.ok(tools.every(({ annotations }) => annotations.readOnlyHint));
+    ["check_listings", "demo_deals", "inspect_listings", "rank_listings", "search_deals", "watch_deals"]);
+  assert.ok(tools.filter(({ name }) => name !== "watch_deals").every(({ annotations }) => annotations.readOnlyHint));
   const profile = { wants: { shirts: 2 }, collar: 41, budget: 45 };
   const demo = await client.callTool({ name: "demo_deals", arguments: { profile } });
   assert.equal(demo.structuredContent.meta.mode, "demo");

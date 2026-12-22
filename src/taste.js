@@ -2,9 +2,10 @@ import { hasLogoEvidence, listingStyleEvidence } from "./engine.js";
 
 const TERMS = {
   colour: ["navy", "olive", "burgundy", "black", "white", "cream", "grey", "gray", "blue", "green", "brown", "pink", "red", "beige"],
-  material: ["merino", "lambswool", "cashmere", "wool", "cotton", "linen", "leather"],
+  material: ["merino", "lambswool", "cashmere", "wool", "cotton", "linen", "leather", "suede"],
   style: ["beaufort", "bedale", "border", "waxed", "corduroy collar", "cable knit", "v neck", "crew neck", "quarter zip",
-    "oxford", "button down", "quilted", "striped", "gingham", "checked", "plain", "slim fit", "classic fit", "regular fit", "embroidered logo"],
+    "oxford", "button down", "quilted", "striped", "gingham", "checked", "plain", "slim fit", "classic fit", "regular fit", "embroidered logo",
+    "polo", "woven", "plaited", "skinny"],
 };
 
 export const skipReasons = ["price", "fit", "colour", "material", "style", "brand", "condition", "other"];

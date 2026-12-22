@@ -23,19 +23,19 @@ export function normalizeListings(listings) {
       );
     }
     const field = (value, max = 150) => String(value ?? "").slice(0, max);
-    let url = null;
-    try {
-      const link = new URL(item.url);
-      if (
-        link.origin === "https://www.vinted.co.uk" &&
-        !link.username &&
-        !link.password &&
-        /^\/items\/\d+(?:-[^/]*)?\/?$/.test(link.pathname)
-      )
-        url = link.origin + link.pathname;
-    } catch {
-      /* Listings may be supplied without URLs. */
-    }
+      let url = null;
+      try {
+        const link = new URL(item.url);
+        if (
+          /^https:\/\/www\.vinted\.[a-z.]+$/.test(link.origin) &&
+          !link.username &&
+          !link.password &&
+          /^\/items\/\d+(?:-[^/]*)?\/?$/.test(link.pathname)
+        )
+          url = link.origin + link.pathname;
+      } catch {
+        /* Listings may be supplied without URLs. */
+      }
     return {
       id: field(item.id || `manual-${index + 1}`),
       kind: item.kind,
@@ -45,7 +45,7 @@ export function normalizeListings(listings) {
       size: field(item.size),
       brand: field(item.brand),
       condition: field(item.condition),
-      measurements: Object.fromEntries(["pitToPitCm", "waistIn", "inseamIn"]
+      measurements: Object.fromEntries(["pitToPitCm", "waistIn", "inseamIn", "lengthCm"]
         .filter((key) => Number.isFinite(item.measurements?.[key]))
         .map((key) => [key, item.measurements[key]])),
       description: field(item.description, 3000),

@@ -1,7 +1,8 @@
 import { assessFit, calculateCosts, disclosedDefects, eligible, hasLogoEvidence, listingPriceNotes, listingStyleEvidence, validateProfile } from "../src/engine.js";
 import { PublicVintedTransport, readListing } from "../src/provider.js";
+import { downloadListingPhotos, visualChecklistFor } from "../src/photos.js";
 
-export async function verifyBasket(last, ids, { client = new PublicVintedTransport(), read = readListing } = {}) {
+export async function verifyBasket(last, ids, { client = new PublicVintedTransport(), read = readListing, savePhotosDir, makeContactSheet = true } = {}) {
   if (!last?.basket?.length) throw new Error("Search first to get a basket to verify.");
   const profile = validateProfile(last.profile);
   const requested = ids ?? last.basket.slice(0, 5).map(({ id }) => id);
@@ -39,7 +40,7 @@ export async function verifyBasket(last, ids, { client = new PublicVintedTranspo
       checks.push({ id, status: "available", askingPrice: item.price, fee: item.fee, condition: item.listedCondition ?? null,
         ...listingPriceNotes(item, profile),
         priceChanged: item.price !== prior.price, fit, cut, defect, logo, observedAt: item.observedAt,
-        photos: { urls: item.photoUrls ?? (item.photoUrl ? [item.photoUrl] : []), source: item.photoSource ?? "listing_metadata", status: "unreviewed" },
+        photos: { urls: item.photoUrls ?? (item.photoUrl ? [item.photoUrl] : []), source: item.photoSource ?? "listing_metadata", status: "unreviewed", checklist: visualChecklistFor(item.kind) },
         questions: questions.slice(0, 1) });
       if (item.sellerId && item.sellerId === prior.sellerId && eligible(item, profile))
         refreshed.set(id, item);
@@ -47,6 +48,14 @@ export async function verifyBasket(last, ids, { client = new PublicVintedTranspo
       checks.push({ id, status: "unverified" });
     }
   }
+  let gallery = null;
+  if (savePhotosDir && refreshed.size > 0) {
+    gallery = await downloadListingPhotos([...refreshed.values()], {
+      outputDir: savePhotosDir,
+      makeContactSheet,
+    });
+  }
   return { checks, allInBasketRechecked: refreshed.size === last.basket.length,
-    recheckedCost: refreshed.size === last.basket.length ? calculateCosts([...refreshed.values()], profile) : null };
+    recheckedCost: refreshed.size === last.basket.length ? calculateCosts([...refreshed.values()], profile) : null,
+    ...(gallery ? { gallery } : {}) };
 }
