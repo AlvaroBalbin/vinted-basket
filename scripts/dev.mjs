@@ -1,7 +1,10 @@
 import { createServer } from "node:http";
 import { api } from "../src/app.js";
 import { hostedContract } from "../src/hosted-contract.js";
-import { listWatches, pollWatch } from "../src/watchlist.js";
+import { dashboardHtml } from "../src/dashboard.js";
+import { detectVisionProvider } from "../src/vision.js";
+import { handleTelegramUpdate, startTelegramPoller } from "../src/telegram.js";
+import { addWatch, getGrailFeed, listWatches, pollWatch, recordFeedAction, removeWatch } from "../src/watchlist.js";
 
 const hosted = process.argv.includes("--hosted");
 const host = process.env.SCOUT_HOST ?? (hosted ? "0.0.0.0" : "127.0.0.1");
@@ -14,6 +17,28 @@ const reply = (outgoing, status, error) => {
   outgoing.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   outgoing.end(JSON.stringify({ error }));
 };
+const sendJson = (outgoing, status, data) => {
+  outgoing.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  outgoing.end(JSON.stringify(data));
+};
+async function readBody(incoming, limit = 32_768) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of incoming) {
+    length += chunk.length;
+    if (length > limit) {
+      const err = new Error("Request exceeds 32 KB.");
+      err.status = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 const quickstart = `Secondhand Scout for Vinted UK
 
 Ask the shopper for any missing items, quantities, sizes and total budget including delivery. Ask together in one message. If they explicitly accept unverified fit, send strictFit:false in profile and omit unknown sizes or measurements. Show their fit as unverified. Then call Scout yourself using your HTTP or terminal tool. No installation or account is required.
@@ -36,10 +61,17 @@ const server = createServer(async (incoming, outgoing) => {
   try {
     const url = new URL(incoming.url, `http://${host}:${server.address().port}`);
     if (hosted) {
+      if (url.pathname === "/" && (incoming.method === "GET" || incoming.method === "HEAD")) {
+        outgoing.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        return outgoing.end(incoming.method === "GET" ? dashboardHtml() : undefined);
+      }
       if (url.pathname === "/v1/schema") {
         if (incoming.method !== "GET") return reply(outgoing, 405, "Use GET.");
-        outgoing.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        return outgoing.end(JSON.stringify(hostedContract));
+        return sendJson(outgoing, 200, hostedContract);
       }
       if (url.pathname === "/start") {
         if (incoming.method !== "GET" && incoming.method !== "HEAD")
@@ -51,35 +83,92 @@ const server = createServer(async (incoming, outgoing) => {
         });
         return outgoing.end(incoming.method === "GET" ? quickstart : undefined);
       }
-      if (url.pathname === "/v1/watches") {
+      if (url.pathname === "/v1/telegram/webhook") {
+        if (incoming.method !== "POST") return reply(outgoing, 405, "Use POST.");
+        const secret = process.env.SCOUT_TELEGRAM_WEBHOOK_SECRET;
+        if (secret && incoming.headers["x-telegram-bot-api-secret-token"] !== secret)
+          return reply(outgoing, 401, "Invalid Telegram webhook secret.");
+        const body = JSON.parse((await readBody(incoming)).toString("utf8") || "{}");
+        const outcome = await handleTelegramUpdate(body);
+        return sendJson(outgoing, 200, { ok: true, ...outcome });
+      }
+      const watchMatch = url.pathname.match(/^\/v1\/watches\/([a-z0-9_-]+)(\/poll)?$/i);
+      const isKnownHosted =
+        ["/v1/search", "/v1/health", "/v1/follow-up", "/v1/feed", "/v1/feed/feedback", "/v1/watches"].includes(url.pathname) ||
+        Boolean(watchMatch);
+      if (!isKnownHosted) return reply(outgoing, 404, "Not found.");
+      const token = process.env.SCOUT_SEARCH_TOKEN;
+      const isPublic = url.pathname === "/v1/health";
+      if (!isPublic && token && incoming.headers.authorization !== `Bearer ${token}`)
+        return reply(outgoing, 401, "Search token required.");
+
+      if (url.pathname === "/v1/feed") {
         if (incoming.method !== "GET") return reply(outgoing, 405, "Use GET.");
-        const token = process.env.SCOUT_SEARCH_TOKEN;
-        if (token && incoming.headers.authorization !== `Bearer ${token}`)
-          return reply(outgoing, 401, "Search token required.");
-        const watches = await listWatches();
-        outgoing.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        return outgoing.end(JSON.stringify({ watches }));
+        const [items, watches] = await Promise.all([getGrailFeed(), listWatches()]);
+        const vp = detectVisionProvider();
+        return sendJson(outgoing, 200, {
+          items,
+          watches,
+          visionEnabled: vp.provider !== "none",
+          visionProvider: vp.provider,
+          telegramEnabled: Boolean(process.env.SCOUT_TELEGRAM_BOT_TOKEN && process.env.SCOUT_TELEGRAM_CHAT_ID),
+          watchIntervalSec: Number(process.env.SCOUT_WATCH_INTERVAL_SECONDS || 0),
+        });
+      }
+      if (url.pathname === "/v1/feed/feedback") {
+        if (incoming.method !== "POST") return reply(outgoing, 405, "Use POST.");
+        try {
+          const body = JSON.parse((await readBody(incoming)).toString("utf8") || "{}");
+          return sendJson(outgoing, 200, await recordFeedAction(body.watch, body.id, body.action));
+        } catch (err) {
+          return reply(outgoing, err.status || 400, err.message);
+        }
+      }
+      if (url.pathname === "/v1/watches") {
+        if (incoming.method === "GET") return sendJson(outgoing, 200, { watches: await listWatches() });
+        if (incoming.method === "POST") {
+          try {
+            const body = JSON.parse((await readBody(incoming)).toString("utf8") || "{}");
+            return sendJson(outgoing, 200, await addWatch(body.name, body.profile, { maxAlertPrice: body.maxAlertPrice ?? null }));
+          } catch (err) {
+            return reply(outgoing, err.status || 400, err.message);
+          }
+        }
+        return reply(outgoing, 405, "Use GET or POST.");
+      }
+      if (watchMatch) {
+        const [, watchName, isPoll] = watchMatch;
+        if (isPoll) {
+          if (incoming.method !== "POST") return reply(outgoing, 405, "Use POST.");
+          try {
+            return sendJson(outgoing, 200, await pollWatch(watchName));
+          } catch (err) {
+            return reply(outgoing, err.status || 400, err.message);
+          }
+        }
+        if (incoming.method === "DELETE") {
+          try {
+            return sendJson(outgoing, 200, await removeWatch(watchName));
+          } catch (err) {
+            return reply(outgoing, err.status || 400, err.message);
+          }
+        }
+        return reply(outgoing, 405, "Use DELETE or POST /poll.");
       }
       if (!["/v1/search", "/v1/health", "/v1/follow-up"].includes(url.pathname))
         return reply(outgoing, 404, "Not found.");
-      const token = process.env.SCOUT_SEARCH_TOKEN;
-      if (url.pathname !== "/v1/health" && token && incoming.headers.authorization !== `Bearer ${token}`)
-        return reply(outgoing, 401, "Search token required.");
       url.pathname = url.pathname.replace("/v1/", "/api/");
     }
-    const chunks = [];
-    let length = 0;
-    for await (const chunk of incoming) {
-      length += chunk.length;
-      if (length > 32_768) {
-        return reply(outgoing, 413, "Request exceeds 32 KB.");
-      }
-      chunks.push(chunk);
+    let bodyBuf;
+    try {
+      bodyBuf = incoming.method === "POST" ? await readBody(incoming) : null;
+    } catch (err) {
+      return reply(outgoing, err.status || 413, err.message);
     }
     const request = new Request(url, {
       method: incoming.method,
       headers: incoming.headers,
-      ...(incoming.method === "POST" ? { body: Buffer.concat(chunks) } : {}),
+      ...(bodyBuf ? { body: bodyBuf } : {}),
     });
     const response = await api(request, {}, hosted);
     outgoing.writeHead(response.status, Object.fromEntries(response.headers));
@@ -113,4 +202,7 @@ if (hosted && Number.isFinite(watchIntervalSec) && watchIntervalSec >= 60) {
   };
   const timer = setInterval(runHostedWatch, watchIntervalSec * 1000);
   timer.unref?.();
+}
+if (hosted && process.env.SCOUT_TELEGRAM_BOT_TOKEN && process.env.SCOUT_TELEGRAM_POLLING === "1") {
+  startTelegramPoller();
 }

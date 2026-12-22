@@ -157,7 +157,7 @@ async function callOpenAI(prompt, images, { apiKey, model, fetcher }) {
     { type: "text", text: prompt },
     ...images.map((img) => ({
       type: "image_url",
-      image_url: { url: `data:${img.mimeType};base64,${img.base64}`, detail: "low" },
+      image_url: { url: `data:${img.mimeType};base64,${img.base64}`, detail: "auto" },
     })),
   ];
   const res = await fetcher("https://api.openai.com/v1/chat/completions", {

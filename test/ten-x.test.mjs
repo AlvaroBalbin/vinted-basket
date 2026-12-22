@@ -10,9 +10,11 @@ import {
 } from "../src/engine.js";
 import { discover } from "../src/provider.js";
 import { downloadListingPhotos, visualChecklistFor } from "../src/photos.js";
-import { addWatch, listWatches, pollWatch, removeWatch } from "../src/watchlist.js";
+import { addWatch, getGrailFeed, listWatches, pollWatch, recordFeedAction, removeWatch } from "../src/watchlist.js";
 import { resolveSizeIds } from "../src/vinted-filters.js";
 import { triageListingPhotos, visionRejectReason } from "../src/vision.js";
+import { handleTelegramUpdate } from "../src/telegram.js";
+import { dashboardHtml } from "../src/dashboard.js";
 
 test("open-world kinds work without clothing sizes and enforce knockoff, packaging, condition and seller gates", () => {
   const open = validateProfile({
@@ -423,4 +425,67 @@ test("watchlist tracks disappeared listings as completed sales and computes sold
   assert.equal(miss2.soldCount, 1);
   assert.equal(miss2.soldMedian, 38);
   assert.equal(miss2.newlySold[0].id, "uk:10");
+});
+
+test("Grail Feed persistence, Save/Dismiss actions, Telegram bot commands and dashboard HTML work end to end", async (t) => {
+  const dir = await mkdtemp(join(process.cwd(), "scout-desk-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "watchlist.json");
+  await addWatch("belts", {
+    wants: { belts: 1 },
+    brands: "Pampeano",
+    fitByKind: { belts: { lengthCm: [85, 95] } },
+    budget: 80,
+  }, { maxAlertPrice: 45, file });
+
+  const stub = {
+    id: 777,
+    title: "Pampeano polo belt 90cm",
+    url: "https://www.vinted.co.uk/items/777-pampeano-belt",
+    user: { id: 901 },
+    price: { amount: 39, currencyCode: "GBP" },
+    itemBox: { firstLine: "Pampeano", secondLine: "36 in | 90 cm · New without tags" },
+  };
+  const client = {
+    pageGet: async () => ({ items: [stub], pagination: { currentPage: 1, totalPages: 1, totalEntries: 1, perPage: 96 } }),
+    fetchHtml: async () => ({
+      body: `<script type="application/ld+json">${JSON.stringify({
+        "@type": "Product", name: stub.title, brand: { name: "Pampeano" },
+        offers: { price: 39, priceCurrency: "GBP", availability: "https://schema.org/InStock" },
+      })}</script><div itemprop="size"><span>36 in | 90 cm</span></div><a href="/member/901">Seller</a>`,
+    }),
+    apiGet: async () => ({ user: { id: 901, login: "topseller", country_code: "UK", feedback_reputation: 1, feedback_count: 50 } }),
+  };
+
+  await pollWatch("belts", { file, client, notify: false, resolveFilters: false });
+  const feed1 = await getGrailFeed({ file });
+  assert.equal(feed1.length, 1);
+  assert.equal(feed1[0].id, "777");
+  assert.equal(feed1[0].isHot, true);
+
+  await recordFeedAction("belts", "777", "save", { file });
+  assert.equal((await getGrailFeed({ file }))[0].saved, true);
+  await recordFeedAction("belts", "777", "dismiss", { file });
+  assert.equal((await getGrailFeed({ file })).length, 0);
+
+  const sent = [];
+  const fetcher = async (_url, opts) => {
+    sent.push(JSON.parse(opts.body));
+    return new Response("{}", { status: 200 });
+  };
+  const unauth = await handleTelegramUpdate(
+    { message: { chat: { id: 999 }, text: "/watches" } },
+    { token: "tok", allowedChatId: "123", file, fetcher },
+  );
+  assert.equal(unauth.ignored, "unauthorized_chat");
+  await handleTelegramUpdate(
+    { message: { chat: { id: 123 }, text: "/watches" } },
+    { token: "tok", allowedChatId: "123", file, fetcher },
+  );
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /belts:/);
+
+  const html = dashboardHtml();
+  assert.match(html, /Vinted Buying Desk/);
+  assert.match(html, /\/v1\/feed/);
 });

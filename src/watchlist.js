@@ -141,6 +141,9 @@ export async function addWatch(name, rawProfile, { maxAlertPrice = null, file = 
       marketMedian: existing?.marketMedian ?? null,
       soldMedian: existing?.soldMedian ?? null,
       soldHistory: existing?.soldHistory ?? [],
+      recentDrops: existing?.recentDrops ?? [],
+      savedIds: existing?.savedIds ?? [],
+      dismissedIds: existing?.dismissedIds ?? [],
       seen: existing?.seen ?? {},
     };
     await writeStore(file, store);
@@ -176,8 +179,65 @@ export async function listWatches({ file = defaultWatchlistPath() } = {}) {
     soldMedian: w.soldMedian ?? null,
     soldCount: (w.soldHistory ?? []).length,
     seenCount: Object.keys(w.seen ?? {}).length,
+    recentCount: (w.recentDrops ?? []).length,
     profile: w.profile,
   }));
+}
+
+export async function getGrailFeed({ file = defaultWatchlistPath() } = {}) {
+  const store = await readStore(file);
+  const items = [];
+  for (const w of Object.values(store.watches)) {
+    const dismissed = new Set(w.dismissedIds ?? []);
+    const saved = new Set(w.savedIds ?? []);
+    for (const drop of w.recentDrops ?? []) {
+      if (dismissed.has(String(drop.id))) continue;
+      items.push({
+        ...drop,
+        watch: w.name,
+        saved: saved.has(String(drop.id)),
+        askMedian: w.marketMedian ?? null,
+        soldMedian: w.soldMedian ?? null,
+        soldCount: (w.soldHistory ?? []).length,
+      });
+    }
+  }
+  items.sort(
+    (a, b) =>
+      Number(Boolean(b.isHot)) - Number(Boolean(a.isHot)) ||
+      String(b.observedAt || "").localeCompare(String(a.observedAt || "")) ||
+      Number(a.price) - Number(b.price),
+  );
+  return items;
+}
+
+export async function recordFeedAction(name, itemId, action, { file = defaultWatchlistPath() } = {}) {
+  const key = validName(name);
+  const id = String(itemId ?? "").trim();
+  if (!id) throw new InputError("Provide a listing ID.");
+  if (!["save", "unsave", "dismiss"].includes(action)) {
+    throw new InputError("Action must be save, unsave or dismiss.");
+  }
+  return withLock(file, async () => {
+    const store = await readStore(file);
+    const watch = store.watches[key];
+    if (!watch) throw new InputError(`Watch "${key}" does not exist.`);
+    const saved = new Set(watch.savedIds ?? []);
+    const dismissed = new Set(watch.dismissedIds ?? []);
+    if (action === "save") {
+      saved.add(id);
+      dismissed.delete(id);
+    } else if (action === "unsave") {
+      saved.delete(id);
+    } else if (action === "dismiss") {
+      dismissed.add(id);
+      saved.delete(id);
+    }
+    watch.savedIds = [...saved].slice(-200);
+    watch.dismissedIds = [...dismissed].slice(-500);
+    await writeStore(file, store);
+    return { watch: key, id, action, savedCount: watch.savedIds.length, dismissedCount: watch.dismissedIds.length };
+  });
 }
 
 async function sendAlerts(watchName, alerts, { fetcher = fetch } = {}) {
@@ -209,21 +269,42 @@ async function sendAlerts(watchName, alerts, { fetcher = fetch } = {}) {
     }
   }
   if (tgToken && tgChat) {
-    try {
-      const res = await fetcher(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: tgChat,
-          text: `Vinted Scout [${watchName}]:\n${lines.slice(0, 8).join("\n")}`,
-          disable_web_page_preview: true,
-        }),
-        signal: AbortSignal.timeout(10000),
-      });
-      if (res.ok) delivered.push("telegram");
-    } catch {
-      // Ignore notification delivery errors.
+    let sentAny = false;
+    for (const a of alerts.slice(0, 5)) {
+      const tag = a.alertType === "price_drop"
+        ? `PRICE DROP (-£${a.priceDropAmount})`
+        : a.isHot ? "HOT DROP" : "NEW DROP";
+      const visionLine = a.vision?.status === "passed" && a.vision.styleSummary
+        ? `\nVision: ${a.vision.styleSummary}${a.vision.visibleLabelSize ? ` (tag: ${a.vision.visibleLabelSize})` : ""}`
+        : "";
+      const medianLine = a.belowMedian > 0 ? ` (£${a.belowMedian.toFixed(2)} below median)` : "";
+      const caption =
+        `[${tag}] ${a.brand} ${a.title}\n` +
+        `£${a.price.toFixed(2)} (est £${a.estimatedDelivered.toFixed(2)} del)${medianLine}\n` +
+        `Size: ${a.size || "?"} | ${a.condition}\n` +
+        `Seller: ${a.sellerName || "?"} (${a.sellerStars ?? "?"}★ / ${a.sellerReviews ?? "?"})` +
+        `${visionLine}\n${a.url}`;
+      const photo = a.photoUrls?.[0] || a.photoUrl;
+      try {
+        const res = photo
+          ? await fetcher(`https://api.telegram.org/bot${tgToken}/sendPhoto`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ chat_id: tgChat, photo, caption: caption.slice(0, 1000) }),
+              signal: AbortSignal.timeout(10000),
+            })
+          : await fetcher(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ chat_id: tgChat, text: caption, disable_web_page_preview: false }),
+              signal: AbortSignal.timeout(10000),
+            });
+        if (res.ok) sentAny = true;
+      } catch {
+        // Ignore individual Telegram delivery errors.
+      }
     }
+    if (sentAny) delivered.push("telegram");
   }
   return delivered;
 }
@@ -466,6 +547,40 @@ export async function pollWatch(
     watch.marketMedian = marketMedian;
     watch.soldMedian = soldMedian;
     watch.soldHistory = trimmedSold;
+    // Merge verified drops into recentDrops for the live Grail Feed (newest first, deduped by ID).
+    const dropMap = new Map();
+    for (const item of verified) {
+      dropMap.set(String(item.id), {
+        id: String(item.id),
+        title: item.title,
+        brand: item.brand,
+        kind: item.kind,
+        price: item.price,
+        fee: item.fee ?? null,
+        estimatedDelivered: item.estimatedDelivered,
+        size: item.size || "",
+        condition: item.listedCondition ?? item.condition ?? "",
+        url: item.url,
+        country: item.country ?? "uk",
+        photoUrl: item.photoUrls?.[0] ?? item.photoUrl ?? null,
+        photoUrls: (item.photoUrls ?? (item.photoUrl ? [item.photoUrl] : [])).slice(0, 5),
+        favouriteCount: item.favouriteCount ?? null,
+        sellerName: item.sellerName || "",
+        sellerStars: item.sellerStars ?? null,
+        sellerReviews: item.sellerReviews ?? null,
+        belowMedian: item.belowMedian ?? null,
+        isHot: Boolean(item.isHot),
+        alertType: item.alertType,
+        priceDropAmount: item.priceDropAmount ?? null,
+        vision: item.vision ?? null,
+        observedAt: item.observedAt ?? now,
+      });
+    }
+    for (const prev of watch.recentDrops ?? []) {
+      const pid = String(prev.id);
+      if (!dropMap.has(pid)) dropMap.set(pid, prev);
+    }
+    watch.recentDrops = [...dropMap.values()].slice(0, 40);
     await writeStore(file, store);
 
     const alerts = isBaseline ? [] : verified;
